@@ -1,0 +1,391 @@
+"""Coordinator HTTP API. Run: uv run uvicorn shanidar.coordinator.app:app --host 127.0.0.1 --port 8000"""
+import asyncio
+import json
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field, ValidationError
+
+from shanidar import config
+import httpx
+
+from shanidar.coordinator import auth, gateway, jobs, leases, ledger, providers
+from shanidar.coordinator.db import Database, log_event, now, row, tx
+from shanidar.coordinator.storage import Storage
+
+STATIC = Path(__file__).parent / "static"
+
+
+# ---------- request bodies ----------
+class NewUser(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class Credentials(BaseModel):
+    name: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$")
+    password: str = Field(min_length=8, max_length=200)
+
+
+class SetPassword(BaseModel):
+    password: str = Field(min_length=8, max_length=200)
+
+
+class NewJob(BaseModel):
+    type: Literal["chat", "echo", "batch"]
+    spec: dict[str, Any]
+    requirements: dict[str, Any] = {}
+    classification: Literal["public", "private"] = "public"
+
+
+class BatchSpec(BaseModel):
+    """A sandboxed container job. Workers only run images on their own allowlist."""
+    image: str
+    command: list[str] = []
+    cpus: float = Field(2, gt=0, le=64)
+    memory_mb: int = Field(1024, ge=64, le=262144)
+    gpu: bool = False
+
+
+class ChatRequest(BaseModel):
+    messages: list[dict[str, str]]
+    model: str | None = None
+    classification: Literal["public", "private"] = "public"
+
+
+class RegisterWorker(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    caps: dict[str, Any]
+
+
+class Heartbeat(BaseModel):
+    caps: dict[str, Any] | None = None
+    paused: bool = False
+
+
+class LogLine(BaseModel):
+    text: str
+
+
+class Result(BaseModel):
+    result: dict[str, Any]
+
+
+class Failure(BaseModel):
+    error: str
+
+
+class StreamChunk(BaseModel):
+    attempt: int
+    delta: str
+
+
+def _sse(event: str, data) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+# ---------- app ----------
+def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
+    data_dir = data_dir or config.DATA_DIR
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.db = Database(data_dir / "shanidar.db")
+        app.state.storage = Storage(data_dir)
+        app.state.streams = {}  # job_id -> {"attempt", "text"}: live partial output, memory only
+        app.state.keybox = providers.KeyBox(data_dir)
+        if not hasattr(app.state, "http"):  # tests may inject a mock transport before startup
+            app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10))
+        _bootstrap_admin(app.state.db.conn, data_dir)
+        stop = threading.Event()
+        if sweep:
+            threading.Thread(target=_sweeper, args=(app.state.db, stop), daemon=True).start()
+        yield
+        stop.set()
+
+    app = FastAPI(title="shanidar coordinator", lifespan=lifespan)
+    _routes(app)
+    gateway.register(app)
+    return app
+
+
+def _bootstrap_admin(conn, data_dir: Path) -> None:
+    """First start: create an admin user and write its key to data/admin.key (keep that file private)."""
+    if conn.execute("SELECT 1 FROM users").fetchone():
+        return
+    _, key = auth.create_user(conn, "admin", is_admin=True)
+    (data_dir / "admin.key").write_text(key, encoding="utf-8")
+    print(f"\n*** Created admin user. API key saved to {data_dir / 'admin.key'} ***\n")
+
+
+def _sweeper(db: Database, stop: threading.Event) -> None:
+    while not stop.is_set():
+        try:
+            requeued = leases.expire(db.conn, now())
+            if requeued:
+                print(f"[sweeper] lease expired -> requeued/failed jobs {requeued}")
+        except Exception as e:  # keep sweeping even if one pass fails
+            print(f"[sweeper] error: {e}")
+        stop.wait(1.0)
+
+
+_job_view = jobs.job_view
+
+
+def _routes(app: FastAPI) -> None:
+    def db(request: Request):
+        return request.app.state.db.conn
+
+    def storage(request: Request) -> Storage:
+        return request.app.state.storage
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "time": now()}
+
+    # ----- users -----
+    @app.post("/users")
+    def create_user(body: NewUser, user=Depends(auth.current_user), conn=Depends(db)):
+        if not user["is_admin"]:
+            raise HTTPException(403, "admin only")
+        try:
+            u, key = auth.create_user(conn, body.name)
+        except Exception:
+            raise HTTPException(409, "name taken")
+        return {"id": u["id"], "name": u["name"], "api_key": key}
+
+    failed_logins: dict[str, list[float]] = {}
+
+    @app.post("/auth/signup")
+    def signup(body: Credentials, conn=Depends(db)):
+        if not config.OPEN_SIGNUP:
+            raise HTTPException(403, "sign-up is closed; ask the admin for an account")
+        with tx(conn):
+            if conn.execute("SELECT 1 FROM users WHERE name = ? COLLATE NOCASE", (body.name,)).fetchone():
+                raise HTTPException(409, "that name is taken")
+            u, _ = auth.create_user(conn, body.name, password=body.password)
+            key = auth.issue_key(conn, u["id"], "signup")
+        return {"id": u["id"], "name": u["name"], "api_key": key}
+
+    @app.post("/auth/login")
+    def login(body: Credentials, conn=Depends(db)):
+        t = now()
+        recent = [x for x in failed_logins.get(body.name.lower(), []) if t - x < 60]
+        if len(recent) >= 5:
+            raise HTTPException(429, "too many attempts; wait a minute")
+        u = conn.execute("SELECT * FROM users WHERE name = ? COLLATE NOCASE", (body.name,)).fetchone()
+        if u is None or not auth.check_password(body.password, u["password_hash"]):
+            failed_logins[body.name.lower()] = recent + [t]
+            raise HTTPException(401, "wrong name or password")
+        failed_logins.pop(body.name.lower(), None)
+        with tx(conn):
+            key = auth.issue_key(conn, u["id"], "login")
+        return {"id": u["id"], "name": u["name"], "api_key": key}
+
+    @app.post("/me/password")
+    def set_password(body: SetPassword, user=Depends(auth.current_user), conn=Depends(db)):
+        with tx(conn):
+            conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                         (auth.hash_password(body.password), user["id"]))
+        return {"ok": True}
+
+    _chats_today = gateway.community_chats_today
+
+    @app.get("/me")
+    def me(user=Depends(auth.current_user), conn=Depends(db)):
+        return {"id": user["id"], "name": user["name"], "is_admin": bool(user["is_admin"]),
+                "balance": ledger.balance(conn, user["id"]),
+                "free_chats": {"used_24h": _chats_today(conn, user["id"]),
+                               "limit": None if user["is_admin"] else config.FREE_CHATS_PER_DAY}}
+
+    # ----- jobs -----
+    _create_job = jobs.create_job
+
+    @app.post("/jobs")
+    def submit(body: NewJob, user=Depends(auth.current_user), conn=Depends(db)):
+        spec, req = body.spec, dict(body.requirements)
+        if body.type == "batch":
+            try:
+                b = BatchSpec(**body.spec)
+            except ValidationError as e:
+                raise HTTPException(422, e.errors(include_url=False, include_context=False))
+            spec = b.model_dump()
+            # placement needs are derived from the spec so they can't disagree with what will run
+            req.update(image=b.image, min_cpus=b.cpus, min_ram_gb=b.memory_mb / 1024, needs_gpu=b.gpu)
+        return _create_job(conn, user, body.type, spec, req, body.classification)
+
+    @app.post("/chat")
+    def chat(body: ChatRequest, user=Depends(auth.current_user), conn=Depends(db)):
+        gateway.check_free_quota(conn, user)
+        model = body.model or config.DEFAULT_CHAT_MODEL
+        return _create_job(conn, user, "chat", {"model": model, "messages": body.messages},
+                           {"model": model}, body.classification)
+
+    @app.get("/jobs")
+    def list_jobs(limit: int = 50, user=Depends(auth.current_user), conn=Depends(db)):
+        if user["is_admin"]:
+            rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))
+        else:
+            rows = conn.execute("SELECT * FROM jobs WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user["id"], limit))
+        return [row(r) for r in rows]
+
+    @app.get("/jobs/{job_id}/stream")
+    async def stream_job(job_id: int, request: Request, user=Depends(auth.current_user)):
+        """Server-sent events: live text as a worker generates it, then the final job.
+        Events: status {state, worker_id, attempts} | reset (job moved to another worker) | delta {text} | done {job}"""
+        conn, st = request.app.state.db.conn, request.app.state.storage
+        job = _job_view(conn, st, job_id)
+        if job["user_id"] != user["id"] and not user["is_admin"]:
+            raise HTTPException(404, "job not found")
+
+        async def events():
+            async for kind, data in jobs.follow(request.app.state, job_id, request.is_disconnected):
+                yield _sse(kind, {"text": data} if kind == "delta" else data)
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @app.get("/jobs/{job_id}")
+    def get_job(job_id: int, user=Depends(auth.current_user), conn=Depends(db), st=Depends(storage)):
+        job = _job_view(conn, st, job_id, with_detail=True)
+        if job["user_id"] != user["id"] and not user["is_admin"]:
+            raise HTTPException(404, "job not found")
+        return job
+
+    # ----- read-only views -----
+    @app.get("/workers")
+    def list_workers(user=Depends(auth.current_user), conn=Depends(db)):
+        out = []
+        for r in conn.execute("SELECT * FROM workers ORDER BY id"):
+            w = row(r)
+            w.pop("token_hash")
+            w["busy"] = conn.execute(
+                "SELECT job_id FROM leases WHERE worker_id = ? AND status = 'active'", (w["id"],)).fetchone() is not None
+            out.append(w)
+        return out
+
+    @app.get("/ledger")
+    def my_ledger(user=Depends(auth.current_user), conn=Depends(db)):
+        return {"balance": ledger.balance(conn, user["id"]), "entries": ledger.entries(conn, user["id"])}
+
+    # ----- worker protocol -----
+    @app.post("/workers/register")
+    def register(body: RegisterWorker, user=Depends(auth.current_user), conn=Depends(db)):
+        token = auth.new_token("cw")
+        # Prototype trust rule: machines registered by the platform admin are trusted (owned) nodes;
+        # everyone else's are untrusted volunteers.
+        trusted = 1 if user["is_admin"] else 0
+        t = now()
+        with tx(conn):
+            cur = conn.execute(
+                "INSERT INTO workers(owner_user_id, name, token_hash, trusted, caps, last_seen, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (user["id"], body.name, auth.hash_token(token), trusted, json.dumps(body.caps), t, t),
+            )
+            log_event(conn, "worker_registered", None, cur.lastrowid, body.name)
+        return {"worker_id": cur.lastrowid, "token": token, "trusted": bool(trusted)}
+
+    @app.post("/worker/heartbeat")
+    def heartbeat(body: Heartbeat, w=Depends(auth.current_worker), conn=Depends(db)):
+        state = "paused" if body.paused else "online"
+        with tx(conn):
+            if body.caps is not None:
+                conn.execute("UPDATE workers SET caps = ? WHERE id = ?", (json.dumps(body.caps), w["id"]))
+            conn.execute("UPDATE workers SET state = ? WHERE id = ?", (state, w["id"]))
+        held = leases.renew(conn, w["id"], now())
+        return {"state": state, "jobs": held}
+
+    @app.post("/worker/lease")
+    def lease(w=Depends(auth.current_worker), conn=Depends(db), wait: float = config.LONG_POLL_S):
+        """Long-poll: returns a job as soon as one fits this worker, or 204 after `wait` seconds."""
+        if w["state"] == "offline":
+            with tx(conn):
+                conn.execute("UPDATE workers SET state = 'online' WHERE id = ?", (w["id"],))
+        deadline = time.monotonic() + min(wait, 60)
+        while True:
+            me = row(conn.execute("SELECT * FROM workers WHERE id = ?", (w["id"],)).fetchone())
+            job = leases.try_grant(conn, me, now())
+            if job:
+                return job
+            if time.monotonic() >= deadline:
+                return Response(status_code=204)
+            time.sleep(0.5)
+
+    @app.post("/worker/jobs/{job_id}/log")
+    def job_log(job_id: int, body: LogLine, w=Depends(auth.current_worker), conn=Depends(db), st=Depends(storage)):
+        if not conn.execute("SELECT 1 FROM leases WHERE job_id = ? AND worker_id = ? AND status = 'active'",
+                            (job_id, w["id"])).fetchone():
+            raise HTTPException(409, "you do not hold this job")
+        st.append_log(job_id, f"[worker {w['id']}] {body.text}")
+        return {"ok": True}
+
+    @app.post("/worker/jobs/{job_id}/complete")
+    def job_complete(job_id: int, body: Result, request: Request, w=Depends(auth.current_worker), conn=Depends(db),
+                     st=Depends(storage)):
+        request.app.state.streams.pop(job_id, None)  # final text now lives in the stored result
+        if not conn.execute("SELECT 1 FROM leases WHERE job_id = ? AND worker_id = ? AND status = 'active'",
+                            (job_id, w["id"])).fetchone():
+            raise HTTPException(409, "lease no longer held (expired or reassigned); result discarded")
+        st.save_result(job_id, body.result)  # store before marking succeeded, so readers never see a gap
+        out = leases.complete(conn, w, job_id, body.result, now(), st)
+        if out is None:
+            raise HTTPException(409, "lease no longer held (expired or reassigned); result discarded")
+        return {"ok": True, "credit": out["credit"]}
+
+    def _require_lease(conn, job_id: int, worker_id: int) -> None:
+        if not conn.execute("SELECT 1 FROM leases WHERE job_id = ? AND worker_id = ? AND status = 'active'",
+                            (job_id, worker_id)).fetchone():
+            raise HTTPException(409, "you do not hold this job")
+
+    @app.put("/worker/jobs/{job_id}/checkpoint")
+    async def put_checkpoint(job_id: int, request: Request, w=Depends(auth.current_worker)):
+        conn, st = request.app.state.db.conn, request.app.state.storage
+        _require_lease(conn, job_id, w["id"])
+        data = await request.body()
+        st.save_checkpoint(job_id, data)
+        with tx(conn):
+            log_event(conn, "checkpoint", job_id, w["id"], f"{len(data)} bytes")
+        return {"ok": True, "bytes": len(data)}
+
+    @app.get("/worker/jobs/{job_id}/checkpoint")
+    def get_checkpoint(job_id: int, w=Depends(auth.current_worker), conn=Depends(db), st=Depends(storage)):
+        _require_lease(conn, job_id, w["id"])
+        data = st.load_checkpoint(job_id)
+        if data is None:
+            raise HTTPException(404, "no checkpoint yet")
+        return Response(content=data, media_type="application/octet-stream")
+
+    @app.post("/worker/jobs/{job_id}/stream")
+    def job_stream(job_id: int, body: StreamChunk, request: Request, w=Depends(auth.current_worker), conn=Depends(db)):
+        _require_lease(conn, job_id, w["id"])
+        streams = request.app.state.streams
+        buf = streams.get(job_id)
+        if buf is None or buf["attempt"] != body.attempt:
+            buf = streams[job_id] = {"attempt": body.attempt, "text": ""}
+        buf["text"] += body.delta
+        return {"ok": True}
+
+    @app.post("/worker/jobs/{job_id}/release")
+    def job_release(job_id: int, body: Failure, w=Depends(auth.current_worker), conn=Depends(db)):
+        if not leases.release(conn, w, job_id, body.error, now()):
+            raise HTTPException(409, "lease no longer held")
+        return {"ok": True}
+
+    @app.post("/worker/jobs/{job_id}/fail")
+    def job_fail(job_id: int, body: Failure, w=Depends(auth.current_worker), conn=Depends(db), st=Depends(storage)):
+        state = leases.fail(conn, w, job_id, body.error, now())
+        if state is None:
+            raise HTTPException(409, "lease no longer held")
+        st.append_log(job_id, f"[worker {w['id']}] ERROR {body.error}")
+        return {"ok": True, "job_state": state}
+
+
+app = create_app()

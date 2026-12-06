@@ -1,0 +1,68 @@
+"""Job creation and live following, shared by the jobs API and the model gateway."""
+import asyncio
+import json
+
+from fastapi import HTTPException
+
+from shanidar import config
+from shanidar.coordinator.db import log_event, now, row, tx
+
+
+def create_job(conn, user: dict, type_: str, spec: dict, requirements: dict, classification: str) -> dict:
+    t = now()
+    with tx(conn):
+        cur = conn.execute(
+            "INSERT INTO jobs(user_id, type, spec, requirements, classification, max_attempts, created_at, queued_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (user["id"], type_, json.dumps(spec), json.dumps(requirements), classification,
+             config.MAX_ATTEMPTS, t, t),
+        )
+        log_event(conn, "submitted", cur.lastrowid, None, f"by {user['name']}")
+    return row(conn.execute("SELECT * FROM jobs WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def job_view(conn, storage, job_id: int, with_detail: bool = False) -> dict:
+    job = row(conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone())
+    if job is None:
+        raise HTTPException(404, "job not found")
+    if with_detail:
+        job["result"] = storage.load_result(job_id)
+        job["log"] = storage.read_log(job_id)
+        job["events"] = [dict(r) for r in conn.execute(
+            "SELECT kind, worker_id, detail, at FROM events WHERE job_id = ? ORDER BY id", (job_id,))]
+    return job
+
+
+async def follow(state, job_id: int, is_disconnected):
+    """Yield ("status", {...}) | ("reset", {}) | ("delta", text) | ("done", job) until the job finishes.
+    'reset' means the job moved to another worker and its text restarts."""
+    conn, st = state.db.conn, state.storage
+    sent, attempt, last_status, streamed = 0, None, None, ""
+    while not await is_disconnected():
+        j = job_view(conn, st, job_id)
+        status = (j["state"], j["worker_id"], j["attempts"])
+        if status != last_status:
+            last_status = status
+            yield "status", {"state": j["state"], "worker_id": j["worker_id"], "attempts": j["attempts"]}
+        buf = state.streams.get(job_id)
+        if buf:
+            if buf["attempt"] != attempt:
+                if attempt is not None:
+                    yield "reset", {}
+                attempt, sent, streamed = buf["attempt"], 0, ""
+            if len(buf["text"]) > sent:
+                yield "delta", buf["text"][sent:]
+                streamed += buf["text"][sent:]
+                sent = len(buf["text"])
+        if j["state"] in ("succeeded", "failed"):
+            final = job_view(conn, st, job_id, with_detail=True)
+            # the live buffer is dropped on completion; deliver whatever text wasn't streamed yet
+            full = ((final.get("result") or {}).get("message") or {}).get("content")
+            if isinstance(full, str) and len(full) > len(streamed):
+                if not full.startswith(streamed):
+                    yield "reset", {}
+                    streamed = ""
+                yield "delta", full[len(streamed):]
+            yield "done", final
+            return
+        await asyncio.sleep(0.1)

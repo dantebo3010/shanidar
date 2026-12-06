@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shanidar Prototype</title>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --text:#1b1f24; --muted:#667085; --line:#e3e6ea; --accent:#2563eb; --ok:#15803d; --warn:#b45309; --bad:#b91c1c; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1216; --panel:#171b21; --text:#e6e8eb; --muted:#9aa3ad; --line:#2a3038; --accent:#60a5fa; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  nav button { background:none; border:0; color:var(--muted); padding:6px 10px; cursor:pointer; font:inherit; border-radius:6px; }
+  nav button.on { color:var(--text); background:var(--bg); }
+  #me { margin-left:auto; color:var(--muted); font-size:13px; }
+  main { max-width:960px; margin:0 auto; padding:16px; }
+  section { display:none; } section.on { display:block; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:12px; }
+  input, textarea, select { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; width:100%; }
+  button.primary { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 16px; font:inherit; cursor:pointer; }
+  button.primary:disabled { opacity:.5; }
+  .row { display:flex; gap:8px; align-items:flex-end; } .row > * { flex:1; } .row > button { flex:0 0 auto; }
+  #log { min-height:240px; max-height:60vh; overflow-y:auto; }
+  .msg { padding:8px 0; border-bottom:1px solid var(--line); white-space:pre-wrap; }
+  .msg b { display:block; font-size:12px; color:var(--muted); font-weight:600; }
+  .meta { font-size:12px; color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:13px; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .s-succeeded, .s-online, .s-earn, .s-release { color:var(--ok); } .s-queued, .s-leased, .s-paused, .s-held { color:var(--warn); } .s-failed, .s-offline { color:var(--bad); }
+  .big { font-size:28px; font-weight:600; }
+  .wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Shanidar <span class="meta">prototype</span></h1>
+  <nav>
+    <button data-tab="chat" class="on">Chat</button><button data-tab="jobs">Jobs</button><button data-tab="workers">Workers</button><button data-tab="credits">Credits</button>
+  </nav>
+  <span id="me"></span><button id="logout" class="meta" style="background:none;border:0;cursor:pointer" hidden>Sign out</button>
+</header>
+<main>
+  <div class="card" id="keybox" hidden style="max-width:420px;margin:24px auto">
+    <h2 style="margin:0 0 4px;font-size:18px">Sign in</h2>
+    <div class="meta" style="margin-bottom:12px">Free basic chat for everyone. Contributors earn credits by sharing idle compute.</div>
+    <form id="authform" style="display:grid;gap:8px">
+      <input id="uname" autocomplete="username" placeholder="Name (letters, numbers, . _ -)" required>
+      <input id="upass" type="password" autocomplete="current-password" placeholder="Password (8+ characters)" required>
+      <div class="row"><button class="primary" type="submit" data-mode="login">Log in</button><button class="primary" type="submit" data-mode="signup" style="background:var(--ok)">Create account</button></div>
+      <div id="autherr" class="s-failed" style="font-size:13px"></div>
+    </form>
+    <details class="meta" style="margin-top:10px"><summary>Use an API key instead</summary>
+      <div class="row" style="margin-top:6px"><input id="key" type="password" placeholder="ck_…"><button class="primary" id="savekey">Use key</button></div>
+      <div>The admin key is in <code>data/admin.key</code> on the coordinator machine.</div>
+    </details>
+  </div>
+
+  <section id="chat" class="on">
+    <div class="card" id="log"><div class="meta">Messages are sent as jobs; a worker on the network answers them.</div></div>
+    <div class="card">
+      <div class="row">
+        <textarea id="prompt" rows="2" placeholder="Ask something… (Enter to send, Shift+Enter for new line)"></textarea>
+        <select id="model" style="max-width:220px"></select>
+        <button class="primary" id="send">Send</button>
+      </div>
+      <label class="meta"><input type="checkbox" id="private" style="width:auto"> Private (trusted workers only)</label>
+    </div>
+  </section>
+
+  <section id="jobs"><div class="card wrap"><table id="jobtable"></table></div></section>
+  <section id="workers"><div class="card wrap"><table id="workertable"></table></div></section>
+  <section id="credits">
+    <div class="card"><div class="meta">Available</div><div class="big" id="avail">–</div><div class="meta">Held (awaiting verification): <span id="held">–</span> · Rates are placeholders, not final pricing.</div></div>
+    <div class="card wrap"><table id="ledgertable"></table></div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let KEY = ''; try { KEY = localStorage.getItem('shanidar_key') || ''; } catch {}
+const history = [];
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY } });
+  if (r.status === 401) { $('#keybox').hidden = false; throw new Error('API key needed'); }
+  if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+  return r.json();
+}
+
+function setKey(k) { KEY = k; try { k ? localStorage.setItem('shanidar_key', k) : localStorage.removeItem('shanidar_key'); } catch {} }
+$('#savekey').onclick = () => { setKey($('#key').value.trim()); $('#keybox').hidden = true; boot(); };
+$('#authform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const mode = e.submitter?.dataset.mode || 'login';
+  $('#autherr').textContent = '';
+  const r = await fetch('/auth/' + mode, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: $('#uname').value.trim(), password: $('#upass').value }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { $('#autherr').textContent = typeof d.detail === 'string' ? d.detail : 'Name: 3–32 letters/numbers; password: 8+ characters.'; return; }
+  setKey(d.api_key); $('#upass').value = ''; $('#keybox').hidden = true; boot();
+});
+$('#logout').onclick = () => { setKey(''); $('#me').textContent = ''; $('#logout').hidden = true; $('#keybox').hidden = false; };
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button, section').forEach(x => x.classList.remove('on'));
+  b.classList.add('on'); $('#' + b.dataset.tab).classList.add('on'); refresh();
+});
+
+function addMsg(who, text, meta = '') {
+  const d = document.createElement('div'); d.className = 'msg';
+  d.innerHTML = `<b>${esc(who)}</b>${esc(text)}${meta ? `<div class="meta">${esc(meta)}</div>` : ''}`;
+  $('#log').appendChild(d); $('#log').scrollTop = 1e9; return d;
+}
+
+async function send() {
+  const text = $('#prompt').value.trim(); if (!text) return;
+  $('#prompt').value = ''; $('#send').disabled = true;
+  history.push({ role: 'user', content: text }); addMsg('You', text);
+  const pending = addMsg('Assistant', '…', 'queued');
+  const body = document.createElement('span'), meta = pending.querySelector('.meta');
+  pending.querySelector('b').after(body); pending.childNodes.forEach(n => { if (n.nodeType === 3) n.remove(); });
+  try {
+    const created = await api('/chat', { method: 'POST', body: JSON.stringify({ messages: history, model: $('#model').value || null, classification: $('#private').checked ? 'private' : 'public' }) });
+    const job = await streamJob(created.id, {
+      status: s => meta.textContent = `job ${created.id} · ${s.state}${s.worker_id ? ' on worker ' + s.worker_id : ''} · attempt ${s.attempts}`,
+      reset: () => { body.textContent = ''; meta.textContent += ' · worker changed, restarting answer'; },
+      delta: d => { body.textContent += d.text; $('#log').scrollTop = 1e9; },
+    });
+    if (job.state === 'succeeded') {
+      const m = job.result.message; history.push(m);
+      pending.innerHTML = `<b>Assistant</b>${esc(m.content)}<div class="meta">job ${job.id} · worker ${job.worker_id} · ${job.result.eval_count} tokens · ${job.result.total_duration_s.toFixed(1)}s · attempts ${job.attempts}</div>`;
+    } else { pending.innerHTML = `<b>Assistant</b><span class="s-failed">Job ${job.state}: ${esc(job.error)}</span>`; history.pop(); }
+  } catch (e) { pending.innerHTML = `<b>Assistant</b><span class="s-failed">${esc(e.message)}</span>`; history.pop(); }
+  $('#send').disabled = false; $('#prompt').focus();
+}
+// Server-sent events over fetch (EventSource can't send the Authorization header).
+async function streamJob(id, on) {
+  const r = await fetch(`/jobs/${id}/stream`, { headers: { Authorization: 'Bearer ' + KEY } });
+  if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error('connection closed before the job finished');
+    buf += value;
+    let i;
+    while ((i = buf.indexOf('\n\n')) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      const ev = (chunk.match(/^event: (.*)$/m) || [])[1], data = JSON.parse((chunk.match(/^data: (.*)$/m) || [, 'null'])[1]);
+      if (ev === 'done') { reader.cancel(); return data; }
+      on[ev]?.(data);
+    }
+  }
+}
+$('#send').onclick = send;
+$('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+
+const ago = t => t ? Math.max(0, Math.round(Date.now() / 1000 - t)) + 's ago' : '–';
+
+async function refresh() {
+  const tab = document.querySelector('section.on').id;
+  try {
+    const me = await api('/me');
+    const fc = me.free_chats;
+    $('#me').textContent = `${me.name}${me.is_admin ? ' (admin)' : ''} · ${me.balance.available.toFixed(4)} credits` +
+      (fc.limit ? ` · ${Math.max(0, fc.limit - fc.used_24h)}/${fc.limit} free chats left today` : '');
+    $('#logout').hidden = false;
+    if (tab === 'jobs') {
+      const jobs = await api('/jobs');
+      $('#jobtable').innerHTML = '<tr><th>ID</th><th>Type</th><th>State</th><th>Worker</th><th>Attempts</th><th>Class</th><th>Verification</th><th>Error</th></tr>' +
+        jobs.map(j => `<tr><td>${j.id}</td><td>${esc(j.type)}</td><td class="s-${j.state}">${j.state}</td><td>${j.worker_id ?? '–'}</td><td>${j.attempts}/${j.max_attempts}</td><td>${j.classification}</td><td>${j.verifies_job_id ? 're-run of ' + j.verifies_job_id : esc(j.verification ?? '')}</td><td>${esc(j.error ?? '')}</td></tr>`).join('');
+    }
+    if (tab === 'workers' || tab === 'chat') {
+      const ws = await api('/workers');
+      if (tab === 'workers') $('#workertable').innerHTML = '<tr><th>ID</th><th>Name</th><th>State</th><th>Busy</th><th>Trusted</th><th>Reliability</th><th>GPU</th><th>Job types</th><th>Seen</th></tr>' +
+        ws.map(w => `<tr><td>${w.id}</td><td>${esc(w.name)}</td><td class="s-${w.state}">${w.state}</td><td>${w.busy ? 'yes' : ''}</td><td>${w.trusted ? 'yes' : 'no'}</td><td>${w.reliability.toFixed(2)}</td><td>${esc(w.caps.gpu_name ?? 'CPU only')} ${w.caps.vram_gb ? w.caps.vram_gb + ' GB' : ''}</td><td>${esc((w.caps.job_types || []).join(', '))}</td><td>${ago(w.last_seen)}</td></tr>`).join('');
+      const models = [...new Set(ws.filter(w => w.state === 'online').flatMap(w => w.caps.models || []))].sort();
+      const sel = $('#model'), cur = sel.value;
+      if (sel.options.length !== models.length + 1) {
+        sel.innerHTML = '<option value="">default model</option>' + models.map(m => `<option>${esc(m)}</option>`).join('');
+        sel.value = models.includes(cur) ? cur : '';
+      }
+    }
+    if (tab === 'credits') {
+      const l = await api('/ledger');
+      $('#avail').textContent = l.balance.available.toFixed(4); $('#held').textContent = l.balance.held.toFixed(4);
+      $('#ledgertable').innerHTML = '<tr><th>Job</th><th>Worker</th><th>Kind</th><th>Work</th><th>Credits</th><th>Rate</th><th>When</th></tr>' +
+        l.entries.map(e => `<tr><td>${e.job_id ?? ''}</td><td>${e.worker_id ?? ''}</td><td class="s-${e.kind}">${e.kind}</td><td>${e.work_units} ${esc(e.unit)}</td><td>${e.delta}</td><td>${esc(e.rate_version)}</td><td>${new Date(e.created_at * 1000).toLocaleTimeString()}</td></tr>`).join('');
+    }
+  } catch (e) { /* key prompt shown on 401 */ }
+}
+function boot() { if (!KEY) { $('#keybox').hidden = false; return; } refresh(); }
+setInterval(refresh, 2000); boot();
+</script>
+</body>
+</html>
