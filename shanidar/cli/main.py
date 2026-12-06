@@ -2,7 +2,10 @@
 
 API key comes from --key, then $SHANIDAR_API_KEY, then data/admin.key (when run on the coordinator machine).
 Examples:
-  shanidar chat "Explain what a GPU does in one sentence"
+  shanidar chat "Explain what a GPU does in one sentence"            (default community model)
+  shanidar chat --model local/gemma3:4b "hi"                         (your own PC, free)
+  shanidar connect openai  then  shanidar chat --model openai/gpt-4o-mini "hi"
+  shanidar models | shanidar connections | shanidar usage
   shanidar submit-echo --sleep 30 hello
   shanidar submit-train --epochs 10 --epoch-seconds 2
   shanidar jobs | shanidar job 3 | shanidar workers | shanidar balance
@@ -39,8 +42,14 @@ def main() -> None:
     p.add_argument("--url", default=config.SHANIDAR_URL)
     p.add_argument("--key")
     sub = p.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("chat"); c.add_argument("prompt"); c.add_argument("--model")
-    c.add_argument("--private", action="store_true")
+    c = sub.add_parser("chat", help="chat with any model: local/<m> (your PC), community/<m>, <provider>/<m>")
+    c.add_argument("prompt"); c.add_argument("--model")
+    sub.add_parser("models", help="every model you can use right now")
+    cn = sub.add_parser("connect", help="add your own API key for a provider (openai, anthropic, google, ...)")
+    cn.add_argument("provider"); cn.add_argument("--base-url", help="only for provider 'custom'")
+    sub.add_parser("connections")
+    dc = sub.add_parser("disconnect"); dc.add_argument("provider")
+    sub.add_parser("usage", help="your recent gateway requests")
     e = sub.add_parser("submit-echo"); e.add_argument("message"); e.add_argument("--sleep", type=float, default=0)
     sub.add_parser("jobs")
     j = sub.add_parser("job"); j.add_argument("id", type=int)
@@ -76,29 +85,48 @@ def main() -> None:
         return r.json()
 
     if a.cmd == "chat":
-        job = call("POST", "/chat", json={"messages": [{"role": "user", "content": a.prompt}], "model": a.model,
-                                          "classification": "private" if a.private else "public"})
-        print(f"job {job['id']} queued", file=sys.stderr)
-        event = None
-        with http.stream("GET", f"/jobs/{job['id']}/stream", timeout=None) as r:
-            for line in r.iter_lines():  # server-sent events: text appears as the worker writes it
-                if line.startswith("event: "):
-                    event = line[7:]
-                elif line.startswith("data: "):
-                    data = json.loads(line[6:])
-                    if event == "delta":
-                        print(data["text"], end="", flush=True)
-                    elif event == "reset":
-                        print("\n[worker changed — answer restarting]", file=sys.stderr)
-                    elif event == "done":
-                        job = data
-                        break
+        # Every model goes through the OpenAI-compatible gateway: local/…, community/…, or <provider>/…
+        body = {"model": a.model or config.DEFAULT_CHAT_MODEL, "stream": True,
+                "messages": [{"role": "user", "content": a.prompt}]}
+        info, usage = None, None
+        with http.stream("POST", "/v1/chat/completions", json=body, timeout=None) as r:
+            if r.status_code >= 400:
+                r.read()
+                sys.exit(f"{r.status_code}: {r.json().get('error', {}).get('message', r.text)}")
+            route = r.headers.get("X-Shanidar-Route", "")
+            for line in r.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                chunk = json.loads(data)
+                if chunk.get("error"):
+                    sys.exit(f"\nerror: {chunk['error'].get('message')}")
+                piece = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
+                if piece:
+                    print(piece, end="", flush=True)
+                info, usage = chunk.get("shanidar", info), chunk.get("usage", usage)
         print()
-        if job["state"] == "succeeded":
-            print(f"[worker {job['worker_id']}, {job['result']['eval_count']} tokens, attempts {job['attempts']}]",
-                  file=sys.stderr)
-        else:
-            sys.exit(f"job {job['state']}: {job.get('error')}")
+        where = f"{info['route']}, worker {info['worker_id']}" if info else route
+        tokens = f", {usage['completion_tokens']} tokens" if usage else ""
+        print(f"[{body['model']} via {where}{tokens}]", file=sys.stderr)
+    elif a.cmd == "models":
+        for m in call("GET", "/v1/models")["data"]:
+            print(m["id"])
+    elif a.cmd == "connect":
+        import getpass
+        key = getpass.getpass(f"{a.provider} API key (input hidden): ").strip()
+        _print(call("PUT", f"/connections/{a.provider}", json={"api_key": key, "base_url": a.base_url}))
+    elif a.cmd == "connections":
+        for c in call("GET", "/connections"):
+            print(f"{c['provider']:<12} {c['status']:<11} key {c['key']}  {c['base_url'] or ''}")
+    elif a.cmd == "disconnect":
+        _print(call("DELETE", f"/connections/{a.provider}"))
+    elif a.cmd == "usage":
+        for u in call("GET", "/usage"):
+            print(f"{u['route']:<10} {u['provider'] or '':<11} {u['model']:<30} "
+                  f"in={u['prompt_tokens']} out={u['completion_tokens']} status={u['status']}")
     elif a.cmd == "submit-echo":
         _print(call("POST", "/jobs", json={"type": "echo", "spec": {"message": a.message, "sleep": a.sleep}}))
     elif a.cmd == "submit-train":

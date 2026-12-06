@@ -116,7 +116,8 @@ def test_local_model_runs_only_on_my_pc_and_is_free(env):
     _, community = register(c, admin, "someone-else")
     _, mine = register(c, user, "dana-pc")
     out = {}
-    t = threading.Thread(target=lambda: out.setdefault("r", c.post("/v1/chat/completions", json=msg, headers=user)))
+    t = threading.Thread(target=lambda: out.setdefault("r", c.post("/v1/chat/completions", json=msg, headers=user)),
+                         daemon=True)  # a failed assertion below mustn't leave the test run hanging
     t.start()
     job = None
     for _ in range(100):

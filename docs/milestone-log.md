@@ -77,3 +77,26 @@ Not yet demonstrated live: auto-pause end-to-end (logic unit-tested; detection v
 ## Rename: commons → Shanidar (2026-12-07)
 
 Package, CLI (`shanidar` / `shan`), env vars (`SHANIDAR_*`), DB file, worker home and batch image renamed; existing DB, ledger and worker registrations carried over. 28 non-gateway tests pass; `tests/test_gateway.py` failures pre-date the rename (Pass D in progress). Prototype restarted and `shanidar workers` / `shan balance` / `shanidar chat` verified.
+
+## Pass D — universal model gateway: any provider + local models (2026-12-07) ✅
+
+Core idea (user): accept every AI platform's API, and let people use **local models**. One OpenAI-compatible API; the model name picks the route:
+
+| Model id | Runs on | Cost |
+| --- | --- | --- |
+| `local/<model>` | the caller's **own** workers only (their PC) | free, earns no credits, not counted in the free tier |
+| `community/<model>` or bare name | community workers | free tier / credits |
+| `<provider>/<model>` | OpenAI, Anthropic, Google, OpenRouter, Mistral, Groq, DeepSeek, xAI, Together, or any https OpenAI-compatible URL (`custom`) | user's own key, billed by the provider |
+
+| Check | Result |
+| --- | --- |
+| `pytest` | **36 passed** (adds: route parsing; key verified + encrypted at rest; provider call uses the user's key and strips the prefix; provider streaming passthrough; `/v1/models` merges local/community/provider per user; local runs only on own PC, private, free, no self-credit; custom URL can't target private network; own untrusted PC may run its owner's private work) |
+| Live `shanidar models` | 7 community + 7 `local/` models from this laptop's Ollama |
+| Live local chat | `local/gemma3:4b` answered via worker 1, 37 tokens |
+| Live community chat | `community/gemma3:4b` answered, 145 tokens |
+| Provider without key | clear 400: "connect your OpenAI API key first" |
+| **Official OpenAI Python SDK** (only `base_url` + key changed) | models list 14, non-stream "SDK OK", streaming "1,2,3,4,5" ✅ |
+
+Bugs found + fixed: provider stream used `aiter_raw` (fails on some responses) → `aiter_bytes`; a user's own *untrusted* PC was refused that user's own private `local/` job → owner may always run their own private work (test added).
+
+Not yet: real provider keys untested live (mocked in tests); web Connections tab and grouped model picker only syntax-checked, not clicked through; Anthropic-format (`/v1/messages`) input API not built; consumer subscriptions (ChatGPT Plus etc.) unsupported by design — API keys / official OAuth only.

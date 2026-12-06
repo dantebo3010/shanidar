@@ -13,12 +13,14 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
         return False, f"worker is {worker.get('state')}"
     if job["type"] not in caps.get("job_types", []):
         return False, f"worker does not run '{job['type']}' jobs"
-    if job.get("classification") == "private" and not worker.get("trusted"):
+    if req.get("owner_only") is not None and req["owner_only"] != worker.get("owner_user_id"):
+        return False, "local model: runs only on the requester's own machines"
+    # Anyone may run their own private work on their own machine, even if the platform doesn't trust it.
+    own_machine = job.get("user_id") is not None and job.get("user_id") == worker.get("owner_user_id")
+    if job.get("classification") == "private" and not (worker.get("trusted") or own_machine):
         return False, "private job needs a trusted worker"
     if req.get("trusted_only") and not worker.get("trusted"):
         return False, "verification re-runs need a trusted worker"
-    if req.get("owner_only") is not None and req["owner_only"] != worker.get("owner_user_id"):
-        return False, "local model: runs only on the requester's own machines"
     if req.get("exclude_worker") == worker.get("id"):
         return False, "a worker cannot verify its own result"
     if req.get("needs_gpu") and not caps.get("gpu_name"):

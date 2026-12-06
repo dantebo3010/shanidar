@@ -16,6 +16,13 @@ def test_private_jobs_only_go_to_trusted_workers():
     assert feasible(job(classification="private"), worker(1, trusted=True))[0]
 
 
+def test_private_job_may_run_on_requesters_own_untrusted_machine():
+    mine = {**worker(1, trusted=False), "owner_user_id": 7}
+    theirs = {**worker(2, trusted=False), "owner_user_id": 8}
+    j = {**job(classification="private"), "user_id": 7}
+    assert feasible(j, mine)[0] and not feasible(j, theirs)[0]
+
+
 def test_hard_requirements():
     assert not feasible(job(model="llama3.1:8b"), worker(1))[0]
     assert not feasible(job(min_vram_gb=16), worker(1))[0]

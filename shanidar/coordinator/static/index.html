@@ -35,7 +35,7 @@
 <header>
   <h1>Shanidar <span class="meta">prototype</span></h1>
   <nav>
-    <button data-tab="chat" class="on">Chat</button><button data-tab="jobs">Jobs</button><button data-tab="workers">Workers</button><button data-tab="credits">Credits</button>
+    <button data-tab="chat" class="on">Chat</button><button data-tab="jobs">Jobs</button><button data-tab="workers">Workers</button><button data-tab="credits">Credits</button><button data-tab="connections">Connections</button>
   </nav>
   <span id="me"></span><button id="logout" class="meta" style="background:none;border:0;cursor:pointer" hidden>Sign out</button>
 </header>
@@ -56,14 +56,14 @@
   </div>
 
   <section id="chat" class="on">
-    <div class="card" id="log"><div class="meta">Messages are sent as jobs; a worker on the network answers them.</div></div>
+    <div class="card" id="log"><div class="meta">Pick any model: <b>Your PC</b> runs on your own machine (free, private) · <b>Community</b> runs on shared workers · providers use your own API key (Connections tab).</div></div>
     <div class="card">
       <div class="row">
         <textarea id="prompt" rows="2" placeholder="Ask something… (Enter to send, Shift+Enter for new line)"></textarea>
-        <select id="model" style="max-width:220px"></select>
+        <select id="model" style="max-width:260px"></select>
         <button class="primary" id="send">Send</button>
       </div>
-      <label class="meta"><input type="checkbox" id="private" style="width:auto"> Private (trusted workers only)</label>
+      <div class="meta">Same API for your own tools: <code>POST /v1/chat/completions</code> with your key (OpenAI format).</div>
     </div>
   </section>
 
@@ -72,6 +72,10 @@
   <section id="credits">
     <div class="card"><div class="meta">Available</div><div class="big" id="avail">–</div><div class="meta">Held (awaiting verification): <span id="held">–</span> · Rates are placeholders, not final pricing.</div></div>
     <div class="card wrap"><table id="ledgertable"></table></div>
+  </section>
+  <section id="connections">
+    <div class="card meta">Connect your own API keys. Keys are encrypted on the coordinator, used only there (never sent to volunteer machines), and the provider bills you directly. Chat subscriptions like ChatGPT Plus or Claude Pro don't include API access — create an API key on the provider's developer site instead. OpenRouter gives one key for hundreds of models.</div>
+    <div class="card wrap"><table id="conntable"></table></div>
   </section>
 </main>
 <script>
@@ -119,39 +123,86 @@ async function send() {
   const pending = addMsg('Assistant', '…', 'queued');
   const body = document.createElement('span'), meta = pending.querySelector('.meta');
   pending.querySelector('b').after(body); pending.childNodes.forEach(n => { if (n.nodeType === 3) n.remove(); });
+  const model = $('#model').value, t0 = performance.now();
+  meta.textContent = `${model} · waiting…`;
   try {
-    const created = await api('/chat', { method: 'POST', body: JSON.stringify({ messages: history, model: $('#model').value || null, classification: $('#private').checked ? 'private' : 'public' }) });
-    const job = await streamJob(created.id, {
-      status: s => meta.textContent = `job ${created.id} · ${s.state}${s.worker_id ? ' on worker ' + s.worker_id : ''} · attempt ${s.attempts}`,
-      reset: () => { body.textContent = ''; meta.textContent += ' · worker changed, restarting answer'; },
-      delta: d => { body.textContent += d.text; $('#log').scrollTop = 1e9; },
-    });
-    if (job.state === 'succeeded') {
-      const m = job.result.message; history.push(m);
-      pending.innerHTML = `<b>Assistant</b>${esc(m.content)}<div class="meta">job ${job.id} · worker ${job.worker_id} · ${job.result.eval_count} tokens · ${job.result.total_duration_s.toFixed(1)}s · attempts ${job.attempts}</div>`;
-    } else { pending.innerHTML = `<b>Assistant</b><span class="s-failed">Job ${job.state}: ${esc(job.error)}</span>`; history.pop(); }
-  } catch (e) { pending.innerHTML = `<b>Assistant</b><span class="s-failed">${esc(e.message)}</span>`; history.pop(); }
+    const out = await gatewayChat(model, history, text => { body.textContent += text; $('#log').scrollTop = 1e9; });
+    history.push({ role: 'assistant', content: body.textContent });
+    const s = out.shanidar, u = out.usage;
+    meta.textContent = [model, s ? `${s.route}${s.worker_id ? ' · worker ' + s.worker_id : ''}` : out.route,
+      u ? `${u.completion_tokens} tokens` : '', `${((performance.now() - t0) / 1000).toFixed(1)}s`].filter(Boolean).join(' · ');
+  } catch (e) { body.innerHTML = `<span class="s-failed">${esc(e.message)}</span>`; history.pop(); }
   $('#send').disabled = false; $('#prompt').focus();
 }
-// Server-sent events over fetch (EventSource can't send the Authorization header).
-async function streamJob(id, on) {
-  const r = await fetch(`/jobs/${id}/stream`, { headers: { Authorization: 'Bearer ' + KEY } });
-  if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+
+// One code path for every model: the OpenAI-compatible gateway, streamed.
+async function gatewayChat(model, messages, onText) {
+  const r = await fetch('/v1/chat/completions', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY },
+    body: JSON.stringify({ model, messages, stream: true }) });
+  if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error?.message || d.detail || r.status); }
+  const out = { route: r.headers.get('X-Shanidar-Route') };
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) throw new Error('connection closed before the job finished');
+    if (done) return out;
     buf += value;
     let i;
-    while ((i = buf.indexOf('\n\n')) >= 0) {
-      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
-      const ev = (chunk.match(/^event: (.*)$/m) || [])[1], data = JSON.parse((chunk.match(/^data: (.*)$/m) || [, 'null'])[1]);
-      if (ev === 'done') { reader.cancel(); return data; }
-      on[ev]?.(data);
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') return out;
+      const c = JSON.parse(data);
+      if (c.error) throw new Error(c.error.message || 'error');
+      const piece = c.choices?.[0]?.delta?.content;
+      if (piece) onText(piece);
+      if (c.usage) out.usage = c.usage;
+      if (c.shanidar) out.shanidar = c.shanidar;
     }
   }
 }
+
+let modelsLoaded = 0;
+async function loadModels(force) {
+  if (!force && Date.now() - modelsLoaded < 30000) return;
+  modelsLoaded = Date.now();
+  const ms = (await api('/v1/models')).data.map(m => m.id);
+  const groups = {};
+  for (const id of ms) {
+    const p = id.split('/')[0];
+    const g = p === 'local' ? 'Your PC (free, private)' : p === 'community' ? 'Community workers' : p;
+    (groups[g] ||= []).push(id);
+  }
+  const sel = $('#model'), cur = sel.value || localStorage.getItem('shanidar_model') || '';
+  const order = Object.keys(groups).sort((a, b) => (b.startsWith('Your') - a.startsWith('Your')) || (b.startsWith('Comm') - a.startsWith('Comm')) || a.localeCompare(b));
+  sel.innerHTML = order.map(g => `<optgroup label="${esc(g)}">${groups[g].map(id => `<option value="${esc(id)}">${esc(id.split('/').slice(1).join('/'))}</option>`).join('')}</optgroup>`).join('');
+  if (ms.includes(cur)) sel.value = cur;
+}
+$('#model').onchange = () => { try { localStorage.setItem('shanidar_model', $('#model').value); } catch {} };
+
+async function renderConnections() {
+  const [provs, conns] = await Promise.all([api('/providers'), api('/connections')]);
+  const have = Object.fromEntries(conns.map(c => [c.provider, c]));
+  $('#conntable').innerHTML = '<tr><th>Provider</th><th>Status</th><th></th></tr>' + provs.map(p => {
+    const c = have[p.id];
+    return `<tr><td>${esc(p.name)}<div class="meta">model ids: ${esc(p.id)}/…</div></td>` + (c
+      ? `<td class="s-online">${esc(c.status)} · key ${esc(c.key)}</td><td><button class="primary" data-disc="${p.id}" style="background:var(--bad)">Disconnect</button></td>`
+      : `<td><div class="row">${p.id === 'custom' ? `<input data-url="${p.id}" placeholder="https://host/v1">` : ''}<input data-key="${p.id}" type="password" placeholder="API key"></div></td><td><button class="primary" data-conn="${p.id}">Connect</button></td>`) + '</tr>';
+  }).join('');
+  $('#conntable').querySelectorAll('[data-conn]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.conn, key = $(`[data-key="${id}"]`).value.trim(), url = $(`[data-url="${id}"]`)?.value.trim();
+    b.disabled = true;
+    try { await api('/connections/' + id, { method: 'PUT', body: JSON.stringify({ api_key: key, base_url: url || null }) }); loadModels(true); }
+    catch (e) { alertRow(b, e.message); }
+    renderConnections();
+  });
+  $('#conntable').querySelectorAll('[data-disc]').forEach(b => b.onclick = async () => {
+    await api('/connections/' + b.dataset.disc, { method: 'DELETE' }); loadModels(true); renderConnections();
+  });
+}
+function alertRow(btn, msg) { const d = document.createElement('div'); d.className = 's-failed meta'; d.textContent = msg; btn.after(d); }
 $('#send').onclick = send;
 $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 
@@ -174,13 +225,9 @@ async function refresh() {
       const ws = await api('/workers');
       if (tab === 'workers') $('#workertable').innerHTML = '<tr><th>ID</th><th>Name</th><th>State</th><th>Busy</th><th>Trusted</th><th>Reliability</th><th>GPU</th><th>Job types</th><th>Seen</th></tr>' +
         ws.map(w => `<tr><td>${w.id}</td><td>${esc(w.name)}</td><td class="s-${w.state}">${w.state}</td><td>${w.busy ? 'yes' : ''}</td><td>${w.trusted ? 'yes' : 'no'}</td><td>${w.reliability.toFixed(2)}</td><td>${esc(w.caps.gpu_name ?? 'CPU only')} ${w.caps.vram_gb ? w.caps.vram_gb + ' GB' : ''}</td><td>${esc((w.caps.job_types || []).join(', '))}</td><td>${ago(w.last_seen)}</td></tr>`).join('');
-      const models = [...new Set(ws.filter(w => w.state === 'online').flatMap(w => w.caps.models || []))].sort();
-      const sel = $('#model'), cur = sel.value;
-      if (sel.options.length !== models.length + 1) {
-        sel.innerHTML = '<option value="">default model</option>' + models.map(m => `<option>${esc(m)}</option>`).join('');
-        sel.value = models.includes(cur) ? cur : '';
-      }
+      if (tab === 'chat') await loadModels();
     }
+    if (tab === 'connections' && !document.activeElement?.matches('#conntable input')) await renderConnections();
     if (tab === 'credits') {
       const l = await api('/ledger');
       $('#avail').textContent = l.balance.available.toFixed(4); $('#held').textContent = l.balance.held.toFixed(4);
