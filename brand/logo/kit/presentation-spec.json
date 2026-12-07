@@ -1,0 +1,46 @@
+{
+  "brand": "Shanidar",
+  "tagline": "An open-source AI cloud, built and powered by its community",
+  "brief": "Shanidar lets people share their computers' idle power to run AI for everyone: a free chatbot, research labs and agents. The name comes from Shanidar Cave in the Zagros mountains, where early humans cared for an injured member for years. The identity should feel powerful, trustworthy, human and timeless, not like another glowing-brain AI startup.",
+  "adjectives": [
+    "powerful",
+    "trustworthy",
+    "human",
+    "timeless"
+  ],
+  "criteria": "Success: no AI clichés (brains, circuits, sparkles), unmistakable at 16 px, works in one colour, carries the community idea.",
+  "industry": "software",
+  "nav": [
+    "Chat",
+    "Contribute",
+    "Labs",
+    "Docs"
+  ],
+  "brand_color": "#C98A1B",
+  "greyscale": false,
+  "designer": "Claude (Shanidar brand kit)",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "Keystone",
+      "symbol": "shanidar-symbol.svg",
+      "lockup": "shanidar-horizontal.svg",
+      "symbol_on_tile": "shanidar-symbol-on-dark.svg",
+      "lockup_on_dark": "shanidar-horizontal-reversed.svg",
+      "idea": "An arch stands only because every stone holds up the others, and the ochre keystone locks it together.",
+      "rationale": [
+        "Community made structural: every contributor carries the load",
+        "The arch is also Shanidar's cave mouth: shelter and trust",
+        "Ochre, the oldest pigment humans used, as the single accent"
+      ]
+    }
+  ],
+  "recommendation": "Keystone: a calm, architectural mark that says 'built together' without any AI cliché.",
+  "next_steps": [
+    "Ask 5–10 people for first reactions",
+    "Register domains and handles",
+    "Apply the logo in the web UI and the CLI"
+  ],
+  "tile_color": "#17191E",
+  "final": true
+}

@@ -1,0 +1,650 @@
+<title>Shanidar Brand Book</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@85,500;85,700;85,800;100,600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout concept: an arch built course by course: a dark basalt opening (the mission), then courses of
+   stone (sections) on a calm ground, with one ochre keystone accent per view. */
+:root {
+  --basalt: #17191E; --ochre: #C98A1B; --limestone: #F4F0E6;
+  --bg: #FBFAF7; --surface: #F1EEE6; --line: #DEDAD0; --fg: #17191E; --muted: #5C5F67;
+  --accent-text: #8A5C0E; --key: #C98A1B; --mark: #17191E;
+  --band: #17191E; --band-fg: #F4F0E6; --band-muted: #A9ACB4;
+  --code-bg: #17191E; --code-fg: #E9E6DD;
+  --f-display: "Archivo", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --s-1: 0.8125rem; --s0: 1rem; --s1: 1.25rem; --s2: 1.6rem; --s3: 2.25rem; --s4: clamp(2.4rem, 6vw, 4.4rem);
+  --gutter: max(16px, env(safe-area-inset-left, 0px));
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121317; --surface: #1B1D23; --line: #2C2F37; --fg: #ECE9E1; --muted: #A2A5AD;
+  --accent-text: #D9992A; --key: #C98A1B; --mark: #ECE9E1;
+  --band: #0C0D10; --band-fg: #F4F0E6; --band-muted: #9A9DA5;
+  --code-bg: #0C0D10; --code-fg: #E9E6DD; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121317; --surface: #1B1D23; --line: #2C2F37; --fg: #ECE9E1; --muted: #A2A5AD;
+  --accent-text: #D9992A; --key: #C98A1B; --mark: #ECE9E1;
+  --band: #0C0D10; --band-fg: #F4F0E6; --band-muted: #9A9DA5;
+  --code-bg: #0C0D10; --code-fg: #E9E6DD; color-scheme: dark }
+
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--fg); font: 400 var(--s0)/1.6 var(--f-body); }
+.wrap { max-width: 1120px; margin-inline: auto; padding-left: var(--gutter); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--f-display); font-stretch: 85%; text-wrap: balance; margin: 0; line-height: 1.08; }
+h2 { font-size: var(--s3); font-weight: 800; letter-spacing: -0.01em; }
+h3 { font-size: var(--s1); font-weight: 700; }
+p { margin: 0; }
+.eyebrow { font: 500 var(--s-1)/1 var(--f-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent-text); }
+.lead { font-size: var(--s1); line-height: 1.5; max-width: 60ch; }
+.muted { color: var(--muted); }
+.prose { max-width: 65ch; display: grid; gap: 1rem; }
+a { color: inherit; text-underline-offset: 3px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--key); outline-offset: 3px; }
+svg.mark .flank { fill: currentColor } svg.mark .key { fill: var(--key) }
+
+/* top nav */
+.nav { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--band); color: var(--band-fg); border-bottom: 1px solid #2C2F37; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--band); }
+.nav .wrap { display: flex; align-items: center; gap: 1.5rem; padding-block: 0.7rem; }
+.nav .brand { display: flex; align-items: center; gap: 0.6rem; color: var(--band-fg); text-decoration: none; flex: none; }
+.nav .brand svg.mark { width: 30px; height: 30px; }
+.nav .brand svg.word { height: 13px; width: auto; }
+.nav ul { display: flex; gap: 1.1rem; list-style: none; margin: 0; padding: 0; overflow-x: auto; scrollbar-width: none; font-size: var(--s-1); min-width: 0; }
+.nav ul a { color: var(--band-muted); text-decoration: none; white-space: nowrap; }
+.nav ul a:hover { color: var(--band-fg); }
+
+/* hero: the opening of the arch */
+.hero { background: var(--band); color: var(--band-fg); }
+.hero .wrap { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr); gap: 2.5rem; align-items: center; padding-block: 4.5rem 4rem; }
+.hero .eyebrow { color: #D9992A; }
+.hero h1 { font-size: var(--s4); font-weight: 800; margin: 1rem 0 1.4rem; }
+.hero h1 em { font-style: normal; color: #D9992A; }
+.hero .lead { color: #D6D3CB; }
+.hero .big-mark { color: var(--band-fg); width: 100%; max-width: 340px; justify-self: center; }
+.hero .big-mark svg { width: 100%; height: auto; display: block; }
+.tagline { margin-top: 2rem; display: inline-flex; gap: 0.75rem; align-items: baseline; font: 500 var(--s-1)/1 var(--f-mono); color: var(--band-muted); }
+.tagline b { font: 700 var(--s1)/1 var(--f-display); font-stretch: 85%; color: var(--band-fg); letter-spacing: 0.01em; }
+
+section.course { padding-block: 4.5rem; border-top: 1px solid var(--line); }
+section.course:first-of-type { border-top: 0; }
+.sec-head { display: grid; gap: 0.8rem; margin-bottom: 2.4rem; max-width: 70ch; }
+
+/* mission block */
+.statements { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.statement { background: var(--bg); padding: 1.6rem; display: grid; gap: 0.7rem; align-content: start; }
+.statement .eyebrow { color: var(--muted); }
+.statement p.say { font: 600 var(--s1)/1.35 var(--f-display); font-stretch: 100%; }
+.statement.key { background: var(--surface); box-shadow: inset 0 3px 0 var(--key); }
+
+/* problem / answer */
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem; }
+.split > div { display: grid; gap: 1rem; align-content: start; min-width: 0; }
+ul.plain { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.55rem; }
+ul.plain li::marker { color: var(--accent-text); }
+
+/* how it works: a real loop */
+.loop { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; margin-top: 2rem; counter-reset: step; }
+.loop li { list-style: none; padding: 1.2rem; border: 1px solid var(--line); background: var(--surface); display: grid; gap: 0.4rem; align-content: start; position: relative; }
+.loop li::before { counter-increment: step; content: counter(step); font: 500 var(--s-1)/1 var(--f-mono); color: var(--accent-text); }
+.loop { padding: 0; margin-bottom: 0; }
+
+/* story */
+.story { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 3rem; align-items: start; }
+.fact { border-left: 3px solid var(--key); padding: 0.2rem 0 0.2rem 1.1rem; display: grid; gap: 0.3rem; }
+.fact .num { font: 700 var(--s3)/1 var(--f-display); font-stretch: 85%; }
+.facts { display: grid; gap: 1.6rem; }
+
+/* principles */
+.principles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }
+.principle { padding: 1.4rem; border: 1px solid var(--line); display: grid; gap: 0.6rem; align-content: start; background: var(--bg); }
+.principle .means { font-size: var(--s-1); color: var(--muted); border-top: 1px dashed var(--line); padding-top: 0.6rem; }
+
+/* products */
+.products { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.product { background: var(--bg); padding: 1.3rem; display: grid; gap: 0.35rem; align-content: start; }
+.product .pname { font: 700 var(--s1)/1.1 var(--f-display); font-stretch: 85%; }
+.product .pname span { color: var(--muted); font-weight: 500; }
+.product code { font: 400 var(--s-1)/1.4 var(--f-mono); color: var(--accent-text); }
+.tag { font: 500 0.7rem/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; border: 1px solid var(--line); padding: 0.3rem 0.45rem; justify-self: start; color: var(--muted); }
+
+/* voice */
+.traits { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.25rem; margin-bottom: 2.5rem; }
+.trait { display: grid; gap: 0.4rem; align-content: start; }
+.trait h3 { font-size: var(--s2); }
+.trait .not { font: 400 var(--s-1)/1.4 var(--f-mono); color: var(--muted); }
+.dodont { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+.dodont th, .dodont td { text-align: left; vertical-align: top; padding: 0.85rem 1rem; border-bottom: 1px solid var(--line); }
+.dodont th { font: 500 var(--s-1)/1 var(--f-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.dodont td:first-child { color: var(--muted); width: 18%; font-size: var(--s-1); }
+.dodont td.do::before { content: "✓ "; color: #3F7D4E; font-weight: 600; }
+.dodont td.dont { color: var(--muted); }
+.dodont td.dont::before { content: "✕ "; color: #B4472F; font-weight: 600; }
+.table-scroll { overflow-x: auto; border: 1px solid var(--line); }
+.words { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; margin-top: 2rem; }
+.words > div { border: 1px solid var(--line); padding: 1.2rem; display: grid; gap: 0.6rem; align-content: start; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.chip { font: 400 var(--s-1)/1 var(--f-mono); padding: 0.4rem 0.55rem; background: var(--surface); border: 1px solid var(--line); }
+.chip s { color: var(--muted); }
+
+/* logo */
+.logo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
+.tile { border: 1px solid var(--line); min-height: 220px; display: grid; place-items: center; padding: 2rem; position: relative; }
+.tile .cap { position: absolute; left: 0.9rem; bottom: 0.75rem; font: 500 0.7rem/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.tile.light { background: #FFFFFF; color: #17191E; } .tile.light .cap { color: #6B6F78; }
+.tile.lime { background: #F4F0E6; color: #17191E; } .tile.lime .cap { color: #6B6F78; }
+.tile.dark { background: #17191E; color: #F4F0E6; } .tile.dark .cap { color: #9A9DA5; }
+.tile.ochre { background: #C98A1B; color: #17191E; --key: #17191E; } .tile.ochre .cap { color: #3A2A08; }
+.lockup { display: flex; align-items: center; gap: 0.9rem; max-width: 100%; }
+.lockup svg.mark { width: 74px; height: 74px; flex: none; }
+.lockup svg.word { height: 26px; width: auto; max-width: calc(100% - 90px); }
+.anatomy { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 2.5rem; align-items: center; margin-bottom: 2.5rem; }
+.anatomy figure { margin: 0; }
+.anatomy svg { width: 100%; max-width: 360px; height: auto; display: block; margin-inline: auto; color: var(--mark); }
+.anatomy svg text { font: 500 9px var(--f-mono); fill: var(--muted); }
+.anatomy svg .guide { stroke: var(--muted); stroke-width: 0.8; fill: none; stroke-dasharray: 3 3; }
+.rules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; margin-top: 2.5rem; }
+.rule { display: grid; gap: 0.5rem; align-content: start; }
+.misuse { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; margin-top: 1.5rem; }
+.misuse figure { margin: 0; display: grid; gap: 0.5rem; }
+.misuse .box { aspect-ratio: 4/3; max-width: 100%; border: 1px solid var(--line); display: grid; place-items: center; background: #FFFFFF; color: #17191E; position: relative; overflow: hidden; }
+.misuse .box::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top right, transparent calc(50% - 1px), #B4472F calc(50% - 1px), #B4472F calc(50% + 1px), transparent calc(50% + 1px)); opacity: 0.85; }
+.misuse svg.mark { width: 56%; height: auto; }
+.misuse figcaption { font-size: var(--s-1); color: var(--muted); }
+
+/* colour */
+.swatches { display: grid; grid-template-columns: 1.6fr 1fr 1fr; gap: 1rem; }
+.swatch { border: 1px solid var(--line); display: grid; grid-template-rows: 150px auto; min-width: 0; }
+.swatch .chipc { display: flex; align-items: flex-end; padding: 0.9rem; font: 700 var(--s1)/1 var(--f-display); font-stretch: 85%; }
+.swatch dl { margin: 0; padding: 1rem; display: grid; grid-template-columns: auto 1fr; gap: 0.3rem 0.9rem; font: 400 var(--s-1)/1.4 var(--f-mono); }
+.swatch dt { color: var(--muted); } .swatch dd { margin: 0; font-variant-numeric: tabular-nums; }
+.swatch .role { padding: 0 1rem 1rem; font-size: 0.9rem; }
+.support { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.6rem; margin-top: 1rem; }
+.support div { border: 1px solid var(--line); display: grid; grid-template-rows: 56px auto; font: 400 0.72rem/1.35 var(--f-mono); }
+.support div span:last-child { padding: 0.45rem 0.5rem; }
+.ratio { margin-top: 1.5rem; display: flex; height: 22px; border: 1px solid var(--line); }
+.ratio span { display: block; }
+
+/* type */
+.type-specimen { display: grid; gap: 1.25rem; }
+.spec { border: 1px solid var(--line); padding: 1.4rem; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 1.5rem; align-items: center; }
+.spec .meta { font: 400 var(--s-1)/1.5 var(--f-mono); color: var(--muted); }
+.spec .meta b { display: block; color: var(--fg); font: 600 var(--s0)/1.3 var(--f-body); margin-bottom: 0.25rem; }
+.spec .sample-d { font: 800 clamp(2rem, 5vw, 3.4rem)/1.05 var(--f-display); font-stretch: 85%; }
+.spec .sample-b { font: 400 1.05rem/1.65 var(--f-body); max-width: 60ch; }
+.spec .sample-m { font: 400 0.95rem/1.6 var(--f-mono); }
+.scale { margin-top: 1.5rem; display: grid; gap: 0.5rem; }
+.scale div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 1rem; align-items: baseline; border-bottom: 1px solid var(--line); padding-bottom: 0.5rem; }
+.scale code { font: 400 var(--s-1)/1 var(--f-mono); color: var(--muted); }
+
+/* graphic language */
+.courses-pattern { height: 140px; border: 1px solid var(--line); background: var(--surface); overflow: hidden; }
+.courses-pattern canvas { width: 100%; height: 100%; display: block; }
+.graphic { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; margin-top: 1.5rem; }
+
+/* applications */
+.apps { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr); gap: 1.25rem; }
+.term { background: var(--code-bg); color: var(--code-fg); font: 400 0.9rem/1.7 var(--f-mono); border: 1px solid var(--line); min-width: 0; }
+.term .bar { display: flex; gap: 6px; padding: 0.7rem 0.9rem; border-bottom: 1px solid #2C2F37; }
+.term .bar i { width: 10px; height: 10px; border-radius: 50%; background: #3A3D45; }
+.term pre { margin: 0; padding: 1rem 1.1rem 1.3rem; overflow-x: auto; white-space: pre; }
+.term .p { color: #8B8F99; } .term .o { color: #D9992A; } .term .g { color: #8FBF97; }
+.appicon-col { display: grid; gap: 1.25rem; align-content: start; }
+.appicons { display: flex; gap: 1rem; align-items: flex-end; flex-wrap: wrap; border: 1px solid var(--line); padding: 1.4rem; }
+.appicon { background: #17191E; color: #F4F0E6; border-radius: 22%; display: grid; place-items: center; }
+.appicon svg { width: 68%; height: 68%; }
+.social { border: 1px solid var(--line); overflow: hidden; }
+.social .cover { height: 90px; background: #17191E; position: relative; overflow: hidden; }
+.social .body { padding: 0 1rem 1rem; display: grid; gap: 0.25rem; }
+.social .avatar { width: 64px; height: 64px; border-radius: 50%; background: #FFFFFF; color: #17191E; border: 3px solid var(--bg); margin-top: -32px; display: grid; place-items: center; position: relative; }
+.social .avatar svg { width: 70%; height: 70%; }
+
+/* messaging */
+.msgs { display: grid; gap: 1rem; }
+.msg { border: 1px solid var(--line); padding: 1.2rem 1.3rem; display: grid; grid-template-columns: 170px minmax(0, 1fr) auto; gap: 1.2rem; align-items: start; }
+.msg .who { font: 500 var(--s-1)/1.4 var(--f-mono); color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.copy-btn { font: 500 var(--s-1)/1 var(--f-mono); background: transparent; color: var(--fg); border: 1px solid var(--line); padding: 0.45rem 0.6rem; cursor: pointer; }
+.copy-btn:hover { border-color: var(--key); }
+
+footer { border-top: 1px solid var(--line); padding-block: 2.5rem 3.5rem; color: var(--muted); font-size: var(--s-1); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2rem; justify-content: space-between; }
+
+@media (max-width: 900px) {
+  .hero .wrap, .split, .story, .anatomy, .apps { grid-template-columns: minmax(0, 1fr); }
+  .hero .big-mark { max-width: 220px; order: -1; justify-self: start; }
+  .statements, .principles, .products, .rules, .graphic { grid-template-columns: minmax(0, 1fr); }
+  .loop, .traits, .misuse { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .swatches { grid-template-columns: minmax(0, 1fr); }
+  .support { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .logo-grid, .words { grid-template-columns: minmax(0, 1fr); }
+  .spec { grid-template-columns: minmax(0, 1fr); gap: 0.8rem; }
+  .msg { grid-template-columns: minmax(0, 1fr); gap: 0.6rem; }
+  .msg .copy-btn { justify-self: start; }
+}
+@media (max-width: 480px) {
+  .loop, .traits, .misuse { grid-template-columns: minmax(0, 1fr); }
+  .support { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scale div { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
+  .nav .brand svg.word { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+
+<!-- reusable artwork: the mark and the wordmark, exactly as in brand/logo/kit -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="mark" viewBox="20 52 216 162">
+      <path class="flank" style="fill:currentColor" d="M74 210V176A54 54 0 0 1 109.25 125.36L96.28 76.95A104 104 0 0 0 24 176V210ZM232 210V176A104 104 0 0 0 159.72 76.95L146.75 125.36A54 54 0 0 1 182 176V210Z"/>
+      <path class="key" style="fill:var(--key)" d="M154.72 56.96A122 122 0 0 0 101.28 56.96L123.6 140.27A36 36 0 0 1 132.4 140.27Z"/>
+    </symbol>
+    <symbol id="word" viewBox="0 0 627.44 100">
+      <g fill="currentColor"><g transform="translate(0 0) scale(1.08 1)"><path d="M56.71 15.68A29.75 29.75 0 1 0 32.86 57.84L31.19 41.92A13.750 13.75 0 1 1 42.21 22.44Z"/><path d="M26.64 42.16A29.75 29.75 0 1 1 2.79 84.32L17.29 77.56A13.75 13.75 0 1 0 28.31 58.08Z"/></g><path d="M88.26 0L104.26 0L104.26 100L88.26 100Z"/><path d="M136.26 0L152.26 0L152.26 100L136.26 100Z"/><path d="M102.26 41L138.26 41L138.26 56L102.26 56Z"/><path d="M168.26 100L187.26 100L214.05 0L195.05 0Z"/><path d="M221.85 100L240.85 100L214.05 0L195.05 0Z"/><path d="M187.26 64L221.85 64L221.85 79L187.26 79Z"/><path d="M256.85 0L272.85 0L272.85 100L256.85 100Z"/><path d="M308.85 0L324.85 0L324.85 100L308.85 100Z"/><path d="M256.85 0L275.85 0L324.85 100L305.85 100Z"/><path d="M348.85 0L364.85 0L364.85 100L348.85 100Z"/><path fill-rule="evenodd" d="M388.85 0H406.85A50 50 0 0 1 406.85 100H388.85ZM404.85 16H406.85A34 34 0 0 1 406.85 84H404.85Z"/><path d="M472.85 100L491.85 100L518.64 0L499.64 0Z"/><path d="M526.44 100L545.44 100L518.64 0L499.64 0Z"/><path d="M491.85 64L526.44 64L526.44 79L491.85 79Z"/><path d="M561.44 0L577.44 0L577.44 100L561.44 100Z"/><path fill-rule="evenodd" d="M561.44 0H594.44A29.0 29.0 0 0 1 594.44 58H561.44ZM577.44 16H594.44A13 13 0 0 1 594.44 42H577.44Z"/><path d="M587.44 42L606.44 42L627.44 100L608.44 100Z"/></g>
+    </symbol>
+  </defs>
+</svg>
+
+<nav class="nav" aria-label="Brand book sections">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Shanidar brand book, top">
+      <svg class="mark" viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg>
+      <svg class="word" viewBox="0 0 627.44 100" aria-hidden="true"><use href="#word"/></svg>
+    </a>
+    <ul>
+      <li><a href="#mission">Mission</a></li>
+      <li><a href="#story">Story</a></li>
+      <li><a href="#principles">Principles</a></li>
+      <li><a href="#products">Products</a></li>
+      <li><a href="#voice">Voice</a></li>
+      <li><a href="#logo">Logo</a></li>
+      <li><a href="#colour">Colour</a></li>
+      <li><a href="#type">Type</a></li>
+      <li><a href="#graphics">Graphics</a></li>
+      <li><a href="#messaging">Messaging</a></li>
+    </ul>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div>
+      <p class="eyebrow">Brand book · version 1 · December 2026</p>
+      <h1>AI that belongs to the people who <em>build it, power it and use it.</em></h1>
+      <p class="lead">Shanidar is an open-source AI cloud. People share the spare power of computers they already own, and together that power runs AI for anyone who needs it: students, researchers and builders, wherever they live.</p>
+      <p class="tagline">Tagline <b>AI, carried together.</b></p>
+    </div>
+    <div class="big-mark" aria-hidden="true">
+      <svg class="mark" viewBox="0 0 216 162"><use href="#mark"/></svg>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="course" id="mission">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Mission</p>
+      <h2>Why Shanidar exists, in three sentences</h2>
+      <p class="muted">Use these words exactly. Every page, pitch and post should trace back to one of them.</p>
+    </div>
+    <div class="statements">
+      <div class="statement key">
+        <p class="eyebrow">Mission: what we do</p>
+        <p class="say">Make AI computing a shared resource, powered by the computers people already own, built in the open, and free to start for anyone.</p>
+      </div>
+      <div class="statement">
+        <p class="eyebrow">Vision: the world we want</p>
+        <p class="say">Anyone who wants to learn, research or build with AI can do it, wherever they live and whatever they can pay.</p>
+      </div>
+      <div class="statement">
+        <p class="eyebrow">Promise: what people can count on</p>
+        <p class="say">Your computer stays yours, your work stays private, and every credit you earn is for real, verified work.</p>
+      </div>
+    </div>
+
+    <div class="split" style="margin-top:3.5rem">
+      <div>
+        <h3>The problem</h3>
+        <ul class="plain">
+          <li>Powerful AI runs on computers owned by a handful of companies, mostly in a few rich countries.</li>
+          <li>It is priced for those markets. A student in Lagos, Dhaka or Sulaymaniyah pays the same as a company in California, or simply can't pay.</li>
+          <li>Meanwhile, capable computers in homes, offices and labs sit idle most of the day.</li>
+          <li>The people who use AI have almost no say in how it is built or run.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Our answer</h3>
+        <ul class="plain">
+          <li><b>Pool what already exists.</b> Contributors lend their idle CPU and GPU time; Shanidar schedules useful work on it, close to the person who needs it.</li>
+          <li><b>Reward contribution fairly.</b> Contributors earn credits for verified work and spend them on any Shanidar service.</li>
+          <li><b>Keep a free door open.</b> Everyone gets a basic AI chat for free. Subscriptions cover heavier use at fair prices.</li>
+          <li><b>Build it in the open.</b> The code is open source, and the community shapes the roadmap, plugins and rules.</li>
+        </ul>
+      </div>
+    </div>
+
+    <ol class="loop" aria-label="How Shanidar works">
+      <li><h3>Contribute</h3><p class="muted">Install the app and share your computer's spare power. Pause any time.</p></li>
+      <li><h3>Work gets done</h3><p class="muted">Shanidar sends suitable jobs to your machine and checks the results.</p></li>
+      <li><h3>Earn credits</h3><p class="muted">Verified work is recorded in an open ledger and turned into credits.</p></li>
+      <li><h3>Use AI</h3><p class="muted">Spend credits, cash or both on chat, labs, agents and storage.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="course" id="story">
+  <div class="wrap story">
+    <div class="sec-head" style="margin:0">
+      <p class="eyebrow">The name</p>
+      <h2>A cave in the Zagros mountains, and the oldest kind of care</h2>
+    </div>
+    <div class="prose">
+      <p>Shanidar Cave sits high in the Zagros mountains of Kurdistan. Inside it, archaeologists found the remains of Neanderthals who lived there more than 50,000 years ago.</p>
+      <p>One of them, known as <b>Shanidar 1</b>, had a crushed arm, injuries to the head and leg, and was likely partly blind. He could not have survived alone, yet he lived with those injuries for years. His group fed him, sheltered him and carried him.</p>
+      <p>It is one of the earliest signs we have that people looked after each other. That is the idea behind this company: a community is strongest when it carries the ones who need help, and shares what it has.</p>
+      <div class="facts" style="margin-top:1rem">
+        <div class="fact"><span class="num">50,000+</span><span class="muted">years since Shanidar 1 was cared for by his group</span></div>
+        <div class="fact"><span class="num">One</span><span class="muted">cave, in the same mountains where Shanidar is being built</span></div>
+      </div>
+      <p class="muted" style="font-size:var(--s-1)">Say it accurately: the care given to Shanidar 1 is well supported by the evidence. The famous “flower burial” is disputed by scientists, so we don't claim it.</p>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="principles">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Principles</p>
+      <h2>Six things we will not trade away</h2>
+      <p class="muted">When a decision is hard, these break the tie. Each one comes with what it means in practice.</p>
+    </div>
+    <div class="principles">
+      <div class="principle"><h3>Carry each other</h3><p>The strong help the ones who can't yet pay. A basic AI chat stays free for everyone.</p><p class="means">In practice: the free tier is protected capacity, not a trial that expires.</p></div>
+      <div class="principle"><h3>Your computer comes first</h3><p>Shanidar steps aside the moment you need your machine. You can pause or leave at any time.</p><p class="means">In practice: we detect when you're busy without recording what you do.</p></div>
+      <div class="principle"><h3>Credit for real work</h3><p>Credits come from verified, useful work, not from time spent online.</p><p class="means">In practice: every credit is an entry in an append-only, auditable ledger.</p></div>
+      <div class="principle"><h3>Private stays private</h3><p>Sensitive code, research and data only run on trusted machines, never on an unknown volunteer's computer.</p><p class="means">In practice: jobs are classified, and sandboxed before they run.</p></div>
+      <div class="principle"><h3>Open by default</h3><p>The code, the reward rules and the roadmap are public. Anyone can contribute code, plugins and ideas.</p><p class="means">In practice: decisions about rules are written down where the community can read them.</p></div>
+      <div class="principle"><h3>Say what's true</h3><p>No hype. We don't promise unlimited compute or magic. We tell people what works today and what doesn't.</p><p class="means">In practice: limits, prices and outages are stated plainly.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="products">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Product names</p>
+      <h2>One name, plain words after it</h2>
+      <p class="muted">Every product is “Shanidar” plus a common word that says what it does. No invented sub-brands. In the terminal, everything lives under one command: <code style="font-family:var(--f-mono)">shanidar</code>, or <code style="font-family:var(--f-mono)">shan</code> for short.</p>
+    </div>
+    <div class="products">
+      <div class="product"><p class="pname">Shanidar <span>Chat</span></p><p>A free basic AI assistant, with more capable models for credits or a subscription.</p><code>shanidar chat</code></div>
+      <div class="product"><p class="pname">Shanidar <span>Contribute</span></p><p>The app that shares your computer's spare power and earns you credits.</p><code>shanidar worker</code></div>
+      <div class="product"><p class="pname">Shanidar <span>Labs</span></p><p>Research workspaces: files, notebooks, datasets, training runs and experiment history.</p><span class="tag">Planned</span></div>
+      <div class="product"><p class="pname">Shanidar <span>Agents</span></p><p>Give an agent a task, leave, and come back to its progress, logs and results.</p><span class="tag">Planned</span></div>
+      <div class="product"><p class="pname">Shanidar <span>Code</span></p><p>A coding assistant in your terminal, running on your own computer or on community compute.</p><span class="tag">Planned</span></div>
+      <div class="product"><p class="pname">Shanidar <span>Run</span></p><p>Run open models on your own computer for free, or reach for community compute when you need more.</p><span class="tag">Planned</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="voice">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Voice</p>
+      <h2>How Shanidar sounds</h2>
+      <p class="muted">We talk like a trusted engineer from your own community: calm, clear and on your side.</p>
+    </div>
+    <div class="traits">
+      <div class="trait"><h3>Steady</h3><p>Confident without shouting. We let the work speak.</p><p class="not">not: hyped, breathless</p></div>
+      <div class="trait"><h3>Plain</h3><p>Short sentences and everyday international English that non-native speakers read easily.</p><p class="not">not: jargon, buzzwords</p></div>
+      <div class="trait"><h3>Warm</h3><p>We speak to people as members, and thank them for what they share.</p><p class="not">not: cold, corporate</p></div>
+      <div class="trait"><h3>Honest</h3><p>We say what something costs, what it can't do, and when we got it wrong.</p><p class="not">not: vague, overpromising</p></div>
+    </div>
+    <div class="table-scroll">
+      <table class="dodont">
+        <thead><tr><th>Moment</th><th>Say</th><th>Don't say</th></tr></thead>
+        <tbody>
+          <tr><td>Pausing</td><td class="do">Paused. Your computer is all yours. Jobs resume when you are ready.</td><td class="dont">Node suspended. Yield generation halted.</td></tr>
+          <tr><td>Earning</td><td class="do">You earned 3 credits for 2 hours of verified work this week.</td><td class="dont">Stack passive income while you sleep!</td></tr>
+          <tr><td>Pricing</td><td class="do">Free to start. Share your computer, or subscribe, to do more.</td><td class="dont">Unlimited AI for everyone, forever.</td></tr>
+          <tr><td>Errors</td><td class="do">We couldn't reach your GPU. Check that the Shanidar app is running, then try again.</td><td class="dont">Oops! Something went wrong 😢</td></tr>
+          <tr><td>Privacy</td><td class="do">Private projects only run on Shanidar's own trusted machines.</td><td class="dont">Military-grade security keeps your data 100% safe.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="words">
+      <div><h3>Words we use</h3><div class="chips"><span class="chip">contributor</span><span class="chip">credits</span><span class="chip">your computer</span><span class="chip">community compute</span><span class="chip">verified work</span><span class="chip">open source</span><span class="chip">pause</span><span class="chip">members</span></div></div>
+      <div><h3>Words we avoid</h3><div class="chips"><span class="chip"><s>miners</s></span><span class="chip"><s>coins / tokens</s> for credits</span><span class="chip"><s>passive income</s></span><span class="chip"><s>unlimited</s></span><span class="chip"><s>revolutionary</s></span><span class="chip"><s>AGI</s></span><span class="chip"><s>node operator</s></span></div>
+      <p class="muted" style="font-size:var(--s-1)">Call the reward unit <b>credits</b>. “Tokens” already means pieces of text in AI, and suggests crypto.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="logo">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Logo</p>
+      <h2>The Keystone</h2>
+      <p class="muted">An arch stands only because every stone holds up the others. The ochre keystone, the stone everyone supports, locks the arch together. The arch is also the mouth of Shanidar Cave: shelter.</p>
+    </div>
+    <div class="anatomy">
+      <figure>
+        <svg viewBox="0 0 300 250" role="img" aria-label="Logo anatomy: two flanks, one keystone, and clear space equal to the keystone's height">
+          <rect class="guide" x="18" y="14" width="264" height="222"/>
+          <g transform="translate(44 42)"><svg width="212" height="160" viewBox="0 0 216 162"><use href="#mark"/></svg></g>
+          <line class="guide" x1="150" y1="14" x2="150" y2="42"/>
+          <text x="156" y="31">X</text>
+          <text x="40" y="232">flank · the community</text>
+          <text x="176" y="232">keystone</text>
+        </svg>
+      </figure>
+      <div class="prose">
+        <p><b>Two flanks</b> stand for the community: many contributors bearing the load together.</p>
+        <p><b>The keystone</b> is the shared work, and the person being carried. It is always ochre in the colour logo, or the same colour as the flanks in a one-colour logo.</p>
+        <p><b>The wordmark</b> is drawn by hand from the same geometry, with flat-topped A's that echo the arch. It is not a font, so never retype it.</p>
+      </div>
+    </div>
+    <div class="logo-grid">
+      <div class="tile light"><div class="lockup"><svg class="mark" viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg><svg class="word" viewBox="0 0 627.44 100" role="img" aria-label="Shanidar"><use href="#word"/></svg></div><span class="cap">Primary · white</span></div>
+      <div class="tile dark"><div class="lockup"><svg class="mark" viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg><svg class="word" viewBox="0 0 627.44 100" role="img" aria-label="Shanidar"><use href="#word"/></svg></div><span class="cap">Reversed · basalt</span></div>
+      <div class="tile lime"><svg class="mark" viewBox="0 0 216 162" style="width:120px;height:auto" role="img" aria-label="Shanidar symbol"><use href="#mark"/></svg><span class="cap">Symbol · limestone</span></div>
+      <div class="tile ochre"><svg class="mark" viewBox="0 0 216 162" style="width:120px;height:auto" role="img" aria-label="Shanidar symbol in one colour"><use href="#mark"/></svg><span class="cap">One colour · on ochre</span></div>
+    </div>
+    <div class="rules">
+      <div class="rule"><h3>Clear space</h3><p class="muted">Keep empty space around the logo at least equal to the keystone's height (X) on every side.</p></div>
+      <div class="rule"><h3>Minimum size</h3><p class="muted">Horizontal logo: 120 px or 25 mm wide. Symbol: 16 px, using the small-size file below 48 px.</p></div>
+      <div class="rule"><h3>Files</h3><p class="muted">Masters live in <code style="font-family:var(--f-mono)">brand/logo/kit/</code>. Web icons are in <code style="font-family:var(--f-mono)">dist/web/</code>.</p></div>
+    </div>
+    <h3 style="margin-top:2.5rem">Never</h3>
+    <div class="misuse">
+      <figure><div class="box"><svg class="mark" viewBox="0 0 216 162" style="transform:rotate(-14deg)" aria-hidden="true"><use href="#mark"/></svg></div><figcaption>Rotate or tilt it</figcaption></figure>
+      <figure><div class="box"><svg class="mark" viewBox="0 0 216 162" style="transform:scaleX(1.5)" aria-hidden="true"><use href="#mark"/></svg></div><figcaption>Stretch or squash it</figcaption></figure>
+      <figure><div class="box" style="color:#3D6A9E;--key:#B4472F"><svg class="mark" viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg></div><figcaption>Change the colours</figcaption></figure>
+      <figure><div class="box" style="background:linear-gradient(135deg,#7a5cff,#2bc4ff)"><svg class="mark" viewBox="0 0 216 162" style="filter:drop-shadow(0 6px 6px rgba(0,0,0,.5))" aria-hidden="true"><use href="#mark"/></svg></div><figcaption>Add effects or busy backgrounds</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="colour">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Colour</p>
+      <h2>Basalt, ochre and limestone</h2>
+      <p class="muted">The stones of the Zagros, and ochre, the oldest pigment humans ever used. Basalt does most of the work. Ochre appears once per layout, as the keystone does.</p>
+    </div>
+    <div class="swatches">
+      <div class="swatch"><div class="chipc" style="background:#17191E;color:#F4F0E6">Basalt</div><dl><dt>HEX</dt><dd>#17191E</dd><dt>RGB</dt><dd>23 25 30</dd><dt>CMYK</dt><dd>23 17 0 88</dd></dl><p class="role muted">Main colour: logo, text, dark backgrounds.</p></div>
+      <div class="swatch"><div class="chipc" style="background:#C98A1B;color:#17191E">Ochre</div><dl><dt>HEX</dt><dd>#C98A1B</dd><dt>RGB</dt><dd>201 138 27</dd><dt>CMYK</dt><dd>0 31 87 21</dd></dl><p class="role muted">The keystone and one highlight per view. Not for text on light backgrounds.</p></div>
+      <div class="swatch"><div class="chipc" style="background:#F4F0E6;color:#17191E">Limestone</div><dl><dt>HEX</dt><dd>#F4F0E6</dd><dt>RGB</dt><dd>244 240 230</dd><dt>CMYK</dt><dd>0 2 6 4</dd></dl><p class="role muted">Light backgrounds and reversed artwork.</p></div>
+    </div>
+    <div class="support" aria-label="Supporting colours">
+      <div><span style="background:#8A5C0E"></span><span>Ochre Deep<br>#8A5C0E<br>text on light</span></div>
+      <div><span style="background:#3A3D45"></span><span>Stone 700<br>#3A3D45</span></div>
+      <div><span style="background:#6B6F78"></span><span>Stone 500<br>#6B6F78</span></div>
+      <div><span style="background:#E6E4DF"></span><span>Stone 100<br>#E6E4DF</span></div>
+      <div><span style="background:#3F7D4E"></span><span>Moss<br>#3F7D4E<br>success</span></div>
+      <div><span style="background:#B4472F"></span><span>Rust<br>#B4472F<br>error</span></div>
+      <div><span style="background:#3D6A9E"></span><span>Lapis<br>#3D6A9E<br>info</span></div>
+    </div>
+    <div class="ratio" role="img" aria-label="Colour proportion: about 60 percent basalt or limestone grounds, 30 percent stone neutrals, 10 percent or less ochre">
+      <span style="flex:6;background:#17191E"></span><span style="flex:3;background:#E6E4DF"></span><span style="flex:1;background:#C98A1B"></span>
+    </div>
+    <p class="muted" style="font-size:var(--s-1);margin-top:0.6rem">Rough proportion: basalt and limestone grounds, stone neutrals, and a little ochre. Contrast checked: basalt on limestone 15.5:1, ochre deep on limestone 5.1:1, ochre on basalt 6.0:1, ochre on white only 2.9:1 (graphics only). CMYK values are calculated, not proofed; match print to the HEX values.</p>
+  </div>
+</section>
+
+<section class="course" id="type">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Typography</p>
+      <h2>Three free, open-source typefaces</h2>
+      <p class="muted">All are on Google Fonts under the SIL Open Font License, so the community can use them freely. The wordmark is custom artwork and is never typeset.</p>
+    </div>
+    <div class="type-specimen">
+      <div class="spec"><p class="meta"><b>Archivo</b>Headlines · Semi-Condensed · ExtraBold 800 / Bold 700</p><p class="sample-d">Built together, stone by stone.</p></div>
+      <div class="spec"><p class="meta"><b>IBM Plex Sans</b>Body, interface · Regular 400 / Medium 500 / SemiBold 600</p><p class="sample-b">Shanidar schedules useful work on computers people already own, and pays contributors in credits for verified work. Your computer always comes first.</p></div>
+      <div class="spec"><p class="meta"><b>IBM Plex Mono</b>Terminal, code, numbers, labels · Regular 400 / Medium 500</p><p class="sample-m">$ shan chat "hello"  ·  job 19 · worker 1 · 8 tokens</p></div>
+    </div>
+    <div class="scale" aria-label="Type scale">
+      <div><code>Display 70</code><span style="font:800 clamp(2rem,5vw,4.4rem)/1 var(--f-display);font-stretch:85%">Shanidar</span></div>
+      <div><code>H2 36</code><span style="font:800 2.25rem/1.1 var(--f-display);font-stretch:85%">Your computer comes first</span></div>
+      <div><code>H3 20</code><span style="font:700 1.25rem/1.2 var(--f-display);font-stretch:85%">Earn credits for verified work</span></div>
+      <div><code>Body 16</code><span>Pause or leave at any time.</span></div>
+      <div><code>Label 13</code><span style="font:500 0.8125rem/1 var(--f-mono);letter-spacing:.12em;text-transform:uppercase">Community compute</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="graphics">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Graphic language</p>
+      <h2>Courses of stone</h2>
+      <p class="muted">The arch gives us a pattern: rows of stones, each one held by its neighbours. Use it for backgrounds, covers and loading states, with one stone in ochre to mark what matters.</p>
+    </div>
+    <div class="courses-pattern"><canvas id="courses" aria-label="Pattern of stone courses with one ochre keystone" role="img"></canvas></div>
+    <div class="graphic">
+      <div class="rule"><h3>One keystone per view</h3><p class="muted">Ochre highlights a single thing on a screen or page: the main action, the key number, the one message. Two keystones cancel each other out.</p></div>
+      <div class="rule"><h3>Real people, real machines</h3><p class="muted">Photograph actual contributors, their desks and their computers, students at work, and the Zagros landscape and stone. Natural light, honest settings.</p></div>
+      <div class="rule"><h3>No AI clichés</h3><p class="muted">No glowing brains, robots, blue particle networks, circuit boards or sparkles. Shanidar is about people and the machines they share.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="applications">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">In use</p>
+      <h2>Where people meet the brand</h2>
+    </div>
+    <div class="apps">
+      <div class="term" aria-label="Terminal example">
+        <div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="p">$</span> shan worker pause
+<span class="g">Paused.</span> Your computer is all yours. Jobs resume when you are ready.
+
+<span class="p">$</span> shan balance
+<span class="o">172.9 credits</span> available · 0 held for verification
+
+<span class="p">$</span> shanidar chat "Explain what a GPU does in one sentence"
+job 19 queued
+A GPU does thousands of small calculations at once, which is
+why it is so good at graphics and AI.   <span class="p">[worker 1, 23 tokens]</span></pre>
+      </div>
+      <div class="appicon-col">
+        <div class="appicons" aria-label="App icon sizes">
+          <div class="appicon" style="width:96px;height:96px"><svg viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg></div>
+          <div class="appicon" style="width:60px;height:60px"><svg viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg></div>
+          <div class="appicon" style="width:36px;height:36px"><svg viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg></div>
+        </div>
+        <div class="social" aria-label="Social profile example">
+          <div class="cover"><canvas id="cover" style="width:100%;height:100%;display:block" aria-hidden="true"></canvas></div>
+          <div class="body">
+            <div class="avatar"><svg viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg></div>
+            <b>Shanidar</b>
+            <span class="muted" style="font-size:var(--s-1)">An open-source AI cloud, built and powered by its community. AI, carried together.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="course" id="messaging">
+  <div class="wrap">
+    <div class="sec-head">
+      <p class="eyebrow">Messaging</p>
+      <h2>Ready-to-use words</h2>
+      <p class="muted">Copy these into bios, pitches and posters. Everything Shanidar publishes is in plain, international English.</p>
+    </div>
+    <div class="msgs">
+      <div class="msg"><span class="who">One line</span><p id="m1">Shanidar is an open-source AI cloud powered by computers people already own.</p><button class="copy-btn" type="button" data-copy="m1">Copy</button></div>
+      <div class="msg"><span class="who">Boilerplate</span><p id="m2">Shanidar is an open-source, community-powered AI cloud founded in Sulaymaniyah, Kurdistan. People share the spare power of their computers and earn credits for verified work; everyone gets a free basic AI chat; and students, researchers and developers get affordable access to AI labs, agents and storage. The name comes from Shanidar Cave, where 50,000 years ago a community cared for one of its own.</p><button class="copy-btn" type="button" data-copy="m2">Copy</button></div>
+      <div class="msg"><span class="who">For contributors</span><p id="m3">Your computer sits idle most of the day. Share that time with Shanidar, earn credits for the work it does, and pause whenever you need it back.</p><button class="copy-btn" type="button" data-copy="m3">Copy</button></div>
+      <div class="msg"><span class="who">For students and researchers</span><p id="m4">Run models, train experiments and keep your work in one place, at prices built for the rest of the world, not just Silicon Valley.</p><button class="copy-btn" type="button" data-copy="m4">Copy</button></div>
+      <div class="msg"><span class="who">For developers</span><p id="m5">Shanidar is open source. Improve the scheduler, write a plugin, or run the whole thing on your own machines.</p><button class="copy-btn" type="button" data-copy="m5">Copy</button></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Shanidar brand book · version 1 · December 2026</span>
+    <span>Logo masters: brand/logo/kit · Trademark registration pending</span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  // stone courses pattern: staggered rows of stones; exactly one ochre keystone
+  function draw(canvas, opts) {
+    if (!canvas) return;
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    var c = canvas.getContext('2d'); c.scale(dpr, dpr);
+    var cs = getComputedStyle(canvas);
+    var stone = opts.stone || cs.getPropertyValue('--line').trim() || '#DEDAD0';
+    var key = '#C98A1B';
+    var rowH = opts.rowH || 22, gap = 3, y = 0, row = 0;
+    var seed = 7; function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    var keyRow = Math.floor((h / rowH) / 2), keyDone = false;
+    while (y < h) {
+      var x = row % 2 ? -rowH : 0;
+      while (x < w) {
+        var sw = rowH * (1.6 + rnd() * 2.2);
+        var isKey = !keyDone && row === keyRow && x > w * 0.55;
+        c.fillStyle = isKey ? key : stone;
+        c.fillRect(x, y, sw - gap, rowH - gap);
+        if (isKey) keyDone = true;
+        x += sw;
+      }
+      y += rowH; row++;
+    }
+  }
+  function render() {
+    draw(document.getElementById('courses'), {});
+    draw(document.getElementById('cover'), { stone: '#2A2D34', rowH: 14 });
+  }
+  render();
+  var t; window.addEventListener('resize', function () { clearTimeout(t); t = setTimeout(render, 150); });
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) mq.addEventListener('change', render);
+  }
+  new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+  document.querySelectorAll('.copy-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var el = document.getElementById(btn.getAttribute('data-copy'));
+      var text = el.textContent;
+      function selectIt() { var r = document.createRange(); r.selectNodeContents(el); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); btn.textContent = 'Selected'; }
+      try {
+        navigator.clipboard.writeText(text).then(function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy'; }, 1600); }, selectIt);
+      } catch (e) { selectIt(); }
+    });
+  });
+})();
+</script>
