@@ -1,6 +1,8 @@
 """Job leases: a worker holds a job only while it keeps renewing the lease (via heartbeat).
 If a worker vanishes, its lease expires and the job goes back to the queue for another worker.
 All functions take `t` (current time) so tests can control the clock."""
+import json
+
 from shanidar import config
 from shanidar.coordinator import ledger, scheduler, verify
 from shanidar.coordinator.db import log_event, row, tx
@@ -12,22 +14,29 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
     """Worker `me` asks for work. Returns the job it now holds (with lease_id), or None."""
     with tx(conn):
         conn.execute("UPDATE workers SET last_poll = ?, last_seen = ? WHERE id = ?", (t, t, me["id"]))
-        if me["state"] != "online":
+        if me["state"] not in scheduler.WORKING_STATES:
             return None
         if conn.execute("SELECT 1 FROM leases WHERE worker_id = ? AND status = 'active'", (me["id"],)).fetchone():
             return None  # one job at a time per worker for now
 
         idle = [
             row(r) for r in conn.execute(
-                "SELECT * FROM workers w WHERE state = 'online' AND id != ? AND last_poll >= ?"
+                "SELECT * FROM workers w WHERE state IN ('online', 'low_memory') AND id != ? AND last_poll >= ?"
                 " AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.worker_id = w.id AND l.status = 'active')",
                 (me["id"], t - IDLE_POLL_WINDOW_S),
             )
         ]
+        online_others = None  # loaded only if a job this worker previously failed comes up
         for jr in conn.execute("SELECT * FROM jobs WHERE state = 'queued' ORDER BY queued_at, id LIMIT 100"):
             job = row(jr)
             if not scheduler.should_take(job, me, idle, t - job["queued_at"], config.PREFER_WINDOW_S):
                 continue
+            if me["id"] in (job["requirements"] or {}).get("avoid_workers", []):
+                if online_others is None:
+                    online_others = [row(r) for r in conn.execute(
+                        "SELECT * FROM workers WHERE state IN ('online', 'low_memory') AND id != ?", (me["id"],))]
+                if scheduler.defer_to_others(job, me, online_others):
+                    continue
             conn.execute(
                 "UPDATE jobs SET state = 'leased', attempts = attempts + 1, worker_id = ? WHERE id = ?",
                 (me["id"], job["id"]),
@@ -37,7 +46,8 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
                 (job["id"], me["id"], t, t + config.LEASE_TTL_S),
             )
             log_event(conn, "leased", job["id"], me["id"], f"attempt {job['attempts'] + 1}")
-            job.update(state="leased", attempts=job["attempts"] + 1, worker_id=me["id"], lease_id=cur.lastrowid)
+            job.update(state="leased", attempts=job["attempts"] + 1, worker_id=me["id"], lease_id=cur.lastrowid,
+                       owner_job=scheduler.owners_job(job, me))  # the worker's own owner submitted it
             return job
     return None
 
@@ -52,6 +62,19 @@ def renew(conn, worker_id: int, t: float) -> list[int]:
         )
         return [r["job_id"] for r in conn.execute(
             "SELECT job_id FROM leases WHERE worker_id = ? AND status = 'active'", (worker_id,))]
+
+
+def touch(conn, job_id: int, worker_id: int, t: float) -> bool:
+    """Job activity from the worker holding it (streamed tokens, log lines, progress, checkpoints) proves the
+    worker is alive, so it extends that lease like a heartbeat would: a PC that is slow (low memory, a few
+    tokens a second) but still producing output must not lose the job because a heartbeat came late.
+    Returns False if the worker doesn't hold an active lease on the job."""
+    cur = conn.execute(
+        "UPDATE leases SET expires_at = MAX(expires_at, ?) WHERE job_id = ? AND worker_id = ? AND status = 'active'",
+        (t + config.LEASE_TTL_S, job_id, worker_id))
+    if cur.rowcount:
+        conn.execute("UPDATE workers SET last_seen = ? WHERE id = ?", (t, worker_id))
+    return cur.rowcount > 0
 
 
 def _requeue_or_fail(conn, job_id: int, t: float, reason: str) -> str:
@@ -83,7 +106,7 @@ def expire(conn, t: float) -> list[int]:
             _requeue_or_fail(conn, lease["job_id"], t, "worker lease expired")
         # workers silent for a while are marked offline even without a lease
         conn.execute(
-            "UPDATE workers SET state = 'offline' WHERE state = 'online' AND last_seen < ?",
+            "UPDATE workers SET state = 'offline' WHERE state IN ('online', 'low_memory') AND last_seen < ?",
             (t - 3 * config.LEASE_TTL_S,),
         )
     return [lease["job_id"] for lease in stale]
@@ -135,7 +158,7 @@ def release(conn, worker: dict, job_id: int, reason: str, t: float) -> bool:
         return True
 
 
-def fail(conn, worker: dict, job_id: int, error: str, t: float) -> str | None:
+def fail(conn, worker: dict, job_id: int, error: str, t: float, retryable: bool = True) -> str | None:
     """Worker reports the job errored. Retry elsewhere until max_attempts, then mark failed."""
     with tx(conn):
         lease = _active_lease(conn, job_id, worker["id"])
@@ -143,4 +166,14 @@ def fail(conn, worker: dict, job_id: int, error: str, t: float) -> str | None:
             return None
         conn.execute("UPDATE leases SET status = 'released' WHERE id = ?", (lease["id"],))
         log_event(conn, "worker_error", job_id, worker["id"], error[:500])
+        # Don't hand the retry back to the PC that just failed it: one broken machine must not burn
+        # every attempt. The retry goes to a different PC (or waits for one).
+        req = json.loads(conn.execute("SELECT requirements FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] or "{}")
+        req["avoid_workers"] = sorted(set(req.get("avoid_workers", [])) | {worker["id"]})
+        conn.execute("UPDATE jobs SET requirements = ? WHERE id = ?", (json.dumps(req), job_id))
+        if not retryable:  # the job itself is wrong (e.g. model can't use tools): retrying elsewhere won't help
+            conn.execute("UPDATE jobs SET state = 'failed', error = ?, finished_at = ? WHERE id = ?",
+                         (error[:500], t, job_id))
+            log_event(conn, "failed", job_id, worker["id"], "not retryable: " + error[:200])
+            return "failed"
         return _requeue_or_fail(conn, job_id, t, error[:500])

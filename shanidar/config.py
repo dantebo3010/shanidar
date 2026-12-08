@@ -22,6 +22,9 @@ TRUST_AFTER_PASSES = int(os.environ.get("SHANIDAR_TRUST_AFTER", "5"))
 
 # Free tier: chat jobs per user per rolling 24 h (admin exempt). Placeholder, not final pricing.
 FREE_CHATS_PER_DAY = int(os.environ.get("SHANIDAR_FREE_CHATS", "50"))
+# Free tier: community embedding requests per user per rolling 24 h (admin exempt; local/ and own-key provider
+# requests are free). Placeholder default until the user decides; change with the env var.
+FREE_EMBEDS_PER_DAY = int(os.environ.get("SHANIDAR_FREE_EMBEDS", "500"))
 # Anyone who can reach the coordinator (i.e. your tailnet) may create an account.
 OPEN_SIGNUP = os.environ.get("SHANIDAR_OPEN_SIGNUP", "1") == "1"
 
@@ -33,6 +36,7 @@ RATE_VERSION = "v0-placeholder"
 RATES = {
     "v0-placeholder": {
         "chat_token": 0.0001,   # per generated token
+        "embed_token": 0.00001,  # per embedded input token (much cheaper to compute than generation)
         "batch_second": 0.001,  # per benchmark-normalised second
         "echo": 0.0,
     }

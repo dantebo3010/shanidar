@@ -18,7 +18,8 @@ from shanidar.coordinator.db import log_event, now
 
 VERIFIABLE = {"batch", "echo"}
 # Fields that legitimately differ between machines/runs and are not part of the answer.
-IGNORED_FIELDS = {"normalized_seconds", "wall_seconds", "resumed_from_epoch", "slept", "total_duration_s"}
+IGNORED_FIELDS = {"normalized_seconds", "wall_seconds", "resumed_from_epoch", "slept", "total_duration_s",
+                  "cpu_score"}
 
 
 def fingerprint(result: dict) -> str:

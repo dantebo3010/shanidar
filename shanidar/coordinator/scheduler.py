@@ -5,11 +5,41 @@ Step 2 (rank): among feasible idle workers, who should get it first?
 """
 
 
+def model_key(name: str) -> str:
+    """Ollama treats an untagged name as ':latest' ('all-minilm' == 'all-minilm:latest')."""
+    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+
+def has_model(caps: dict, model: str) -> bool:
+    return model_key(model) in {model_key(m) for m in (caps or {}).get("models", [])}
+
+
+def model_can(caps: dict, model: str, capability: str) -> bool:
+    """Does this worker's copy of `model` report `capability` (e.g. "vision") via Ollama /api/show?"""
+    want = model_key(model)
+    return any(model_key(m) == want and capability in c for m, c in ((caps or {}).get("model_caps") or {}).items())
+
+
+# Jobs that load a model into RAM/VRAM. A worker in state 'low_memory' (its owner's PC is short of memory)
+# takes no new ones from OTHER people: owner first protects the owner from strangers' work, it never blocks
+# the owner's own requests. Light work (echo, pulls, small batch jobs) is still taken from anyone.
+MODEL_JOB_TYPES = ("chat", "embed")
+# Worker states in which it takes (some) new work. 'paused' and 'offline' take none.
+WORKING_STATES = ("online", "low_memory")
+
+
+def owners_job(job: dict, worker: dict) -> bool:
+    return job.get("user_id") is not None and job.get("user_id") == worker.get("owner_user_id")
+
+
 def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     caps = worker.get("caps") or {}
     req = job.get("requirements") or {}
 
-    if worker.get("state") != "online":
+    if worker.get("state") == "low_memory":
+        if job["type"] in MODEL_JOB_TYPES and not owners_job(job, worker):
+            return False, "worker is low on memory (only its owner's model jobs)"
+    elif worker.get("state") != "online":
         return False, f"worker is {worker.get('state')}"
     if job["type"] not in caps.get("job_types", []):
         return False, f"worker does not run '{job['type']}' jobs"
@@ -21,10 +51,21 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
         return False, "private job needs a trusted worker"
     if req.get("trusted_only") and not worker.get("trusted"):
         return False, "verification re-runs need a trusted worker"
+    if req.get("target_worker") is not None and req["target_worker"] != worker.get("id"):
+        return False, "job is for a specific machine"
     if req.get("exclude_worker") == worker.get("id"):
         return False, "a worker cannot verify its own result"
     if req.get("needs_gpu") and not caps.get("gpu_name"):
         return False, "needs a GPU"
+    # Containers only reach the GPU where Docker has a GPU runtime (NVIDIA on Linux/Windows; never macOS).
+    if job["type"] == "batch" and req.get("needs_gpu") and not caps.get("docker_gpu"):
+        return False, "GPU container jobs need Docker GPU support (not available on this machine)"
+    if req.get("accelerator") and req["accelerator"] != caps.get("accelerator", "none"):
+        return False, f"needs a {req['accelerator']} accelerator"
+    if req.get("arch") and caps.get("arch") and caps["arch"] not in _as_list(req["arch"]):
+        return False, f"image not built for {caps['arch']}"
+    if req.get("os") and caps.get("os") and caps["os"] not in _as_list(req["os"]):
+        return False, f"needs {req['os']}"
     if caps.get("vram_gb", 0) < req.get("min_vram_gb", 0):
         return False, "not enough VRAM"
     if caps.get("ram_gb", 0) < req.get("min_ram_gb", 0):
@@ -32,12 +73,18 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     if caps.get("cpu_cores", 0) < req.get("min_cpus", 0):
         return False, "not enough CPU cores"
     model = req.get("model")
-    if model and model not in caps.get("models", []):
+    if model and not has_model(caps, model):
         return False, f"model {model} not available"
+    if req.get("needs_vision") and not model_can(caps, model, "vision"):
+        return False, f"{model} on this machine can't see images"
     image = req.get("image")
     if image and image not in caps.get("images", []):
         return False, f"image {image} not available"
     return True, "ok"
+
+
+def _as_list(v) -> list:
+    return v if isinstance(v, list) else [v]
 
 
 def uses_gpu(job: dict) -> bool:
@@ -55,13 +102,26 @@ def score(job: dict, worker: dict) -> float:
     vram = caps.get("vram_gb", 0)
     has_gpu = bool(caps.get("gpu_name"))
     fit = has_gpu == uses_gpu(job)
-    return (HARDWARE_FIT_BONUS if fit else 0) + worker.get("reliability", 1.0) * 100 + (vram if uses_gpu(job) else 0)
+    # measured CPU speed (1.0 = reference laptop) breaks ties for CPU work: a 2x faster PC gets ~+5
+    speed = min((caps.get("bench") or {}).get("cpu_score", 1.0), 4.0) * 5 if not uses_gpu(job) else 0
+    return ((HARDWARE_FIT_BONUS if fit else 0) + worker.get("reliability", 1.0) * 100
+            + (vram if uses_gpu(job) else 0) + speed)
 
 
 def pick(job: dict, workers: list[dict]) -> dict | None:
     """Best feasible worker for a job, or None."""
     ok = [w for w in workers if feasible(job, w)[0]]
     return max(ok, key=lambda w: (score(job, w), -w["id"]), default=None)
+
+
+def defer_to_others(job: dict, me: dict, online_others: list[dict]) -> bool:
+    """A PC that already failed this job steps aside — but only if another online PC (that hasn't failed it)
+    could run it. If it's the only capable PC, it may try again: max_attempts still bounds the total, and
+    a job must never sit in the queue forever because its only possible worker had one hiccup."""
+    avoid = (job.get("requirements") or {}).get("avoid_workers", [])
+    if me["id"] not in avoid:
+        return False
+    return any(w["id"] not in avoid and feasible(job, w)[0] for w in online_others if w["id"] != me["id"])
 
 
 def should_take(job: dict, me: dict, idle_workers: list[dict], waited_s: float, prefer_window_s: float) -> bool:

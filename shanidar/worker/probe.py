@@ -1,14 +1,40 @@
-"""Detect what this machine can contribute. Only hardware facts are reported — no user activity."""
+"""Detect what this machine can contribute. Only hardware facts are reported — no user activity.
+
+Works on Windows, Linux and macOS. The scheduler matches jobs on these capabilities, never on the OS
+name itself:
+  os            windows | linux | darwin
+  arch          x86_64 | arm64            (container images must exist for this architecture)
+  accelerator   cuda | metal | rocm | none  (what Ollama / native code can use)
+  docker_gpu    True only where containers can reach the GPU (NVIDIA on Linux/Windows; never on macOS)
+  bench         {"cpu_score": ...}       measured speed, 1.0 = reference machine
+"""
+import hashlib
 import os
+import platform
+import shutil
 import subprocess
+import threading
+import time
 
 import httpx
 import psutil
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+# cpu_score = this machine's hashing throughput / the reference's. Reference: this dev laptop's first
+# measurement rounded (Ryzen 9 5900HX, 8 cores). Only ratios matter, so the exact value is unimportant.
+REFERENCE_MB_S = 20000.0  # dev laptop measured ~21 000 MB/s on 2026-12-07 -> score ≈ 1.0
 
 
-def gpu() -> dict:
+def os_name() -> str:
+    return {"Windows": "windows", "Linux": "linux", "Darwin": "darwin"}.get(platform.system(), platform.system().lower())
+
+
+def arch() -> str:
+    m = platform.machine().lower()
+    return {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}.get(m, m)
+
+
+def _nvidia() -> dict | None:
     try:
         import pynvml
         pynvml.nvmlInit()
@@ -17,19 +43,79 @@ def gpu() -> dict:
         name = name.decode() if isinstance(name, bytes) else name
         vram = pynvml.nvmlDeviceGetMemoryInfo(h).total / 2**30
         pynvml.nvmlShutdown()
-        return {"gpu_name": name, "vram_gb": round(vram, 1)}
+        return {"gpu_name": name, "vram_gb": round(vram, 1), "accelerator": "cuda"}
     except Exception:
-        return {"gpu_name": None, "vram_gb": 0}
+        return None
+
+
+def _apple() -> dict | None:
+    """Apple Silicon: the GPU shares system memory; Ollama can use roughly two thirds of it."""
+    if os_name() != "darwin" or arch() != "arm64":
+        return None
+    try:
+        chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                              timeout=5).stdout.strip() or "Apple Silicon"
+    except Exception:
+        chip = "Apple Silicon"
+    return {"gpu_name": chip, "vram_gb": round(psutil.virtual_memory().total / 2**30 * 0.66, 1),
+            "accelerator": "metal", "unified_memory": True}
+
+
+def _amd() -> dict | None:
+    if os_name() != "linux" or not shutil.which("rocm-smi"):
+        return None
+    return {"gpu_name": "AMD GPU (ROCm)", "vram_gb": 0, "accelerator": "rocm"}
+
+
+def gpu() -> dict:
+    return _nvidia() or _apple() or _amd() or {"gpu_name": None, "vram_gb": 0, "accelerator": "none"}
+
+
+_SHOW_CACHE: dict[str, list[str]] = {}  # model digest -> capabilities (a digest never changes meaning)
+
+
+def _ollama_tags() -> list[dict] | None:
+    try:
+        r = httpx.get(f"{OLLAMA_URL}/api/tags", timeout=3)
+        r.raise_for_status()
+        return [m for m in r.json().get("models", []) if not m["name"].endswith(":cloud") and m.get("size", 1) > 0]
+    except Exception:
+        return None
 
 
 def ollama_models() -> list[str] | None:
     """Locally stored models, or None if Ollama isn't running. Ollama ':cloud' models are excluded:
     they forward prompts to a third-party service, which a worker must never do silently."""
+    tags = _ollama_tags()
+    return None if tags is None else sorted(m["name"] for m in tags)
+
+
+def model_capabilities(tags: list[dict] | None = None) -> dict[str, list[str]]:
+    """{model: ["completion", "vision", "tools", "embedding", ...]} from Ollama /api/show, cached per digest."""
+    out = {}
+    for m in tags if tags is not None else (_ollama_tags() or []):
+        key = m.get("digest") or m["name"]
+        if key not in _SHOW_CACHE:
+            try:
+                r = httpx.post(f"{OLLAMA_URL}/api/show", json={"model": m["name"]}, timeout=10)
+                r.raise_for_status()
+                _SHOW_CACHE[key] = sorted(r.json().get("capabilities") or [])
+            except Exception:
+                continue  # unknown capabilities: the gateway then treats the model as text-only
+        out[m["name"]] = _SHOW_CACHE[key]
+    return out
+
+
+def docker_info() -> dict | None:
+    """Docker availability and whether containers can use an NVIDIA GPU. None if Docker isn't running."""
     try:
-        r = httpx.get(f"{OLLAMA_URL}/api/tags", timeout=3)
-        r.raise_for_status()
-        return sorted(m["name"] for m in r.json().get("models", []) if not m["name"].endswith(":cloud")
-                      and m.get("size", 1) > 0)
+        r = subprocess.run(["docker", "info", "--format", "{{json .Runtimes}}|{{.OSType}}|{{.Architecture}}"],
+                           capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            return None
+        runtimes, ostype, darch = r.stdout.strip().split("|")
+        # Docker on macOS runs a Linux VM with no access to the Apple GPU.
+        return {"docker_gpu": "nvidia" in runtimes and os_name() != "darwin", "docker_os": ostype}
     except Exception:
         return None
 
@@ -47,23 +133,57 @@ def docker_images(allowed: list[str]) -> list[str] | None:
         return None
 
 
-def capabilities(use_gpu: bool = True, job_types: list[str] | None = None) -> dict:
+def benchmark(seconds: float = 2.0) -> dict:
+    """Quick multi-core CPU speed test: SHA-256 throughput on all logical cores at once (hashlib releases
+    the GIL, so threads run in parallel). Returns cpu_score relative to the reference machine."""
+    block = os.urandom(1 << 20)
+    n = psutil.cpu_count(logical=True) or 1
+    counts = [0] * n
+    stop = time.perf_counter() + seconds
+
+    def run(i):
+        while time.perf_counter() < stop:
+            hashlib.sha256(block).digest()
+            counts[i] += 1
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    mb_s = sum(counts) / seconds
+    return {"cpu_mb_s": round(mb_s), "cpu_score": round(mb_s / REFERENCE_MB_S, 3), "measured_at": int(time.time())}
+
+
+def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench: dict | None = None) -> dict:
     caps = {
+        "os": os_name(),
+        "arch": arch(),
         "cpu_cores": psutil.cpu_count(logical=False) or 1,
         "ram_gb": round(psutil.virtual_memory().total / 2**30, 1),
-        **(gpu() if use_gpu else {"gpu_name": None, "vram_gb": 0}),
+        **(gpu() if use_gpu else {"gpu_name": None, "vram_gb": 0, "accelerator": "none"}),
         "models": [],
         "job_types": ["echo"],
+        "runtimes": [],
     }
-    models = ollama_models()
+    tags = _ollama_tags()
+    models = None if tags is None else sorted(m["name"] for m in tags)
     if models is not None:
         caps["models"] = models
-        caps["job_types"].append("chat")
+        caps["model_caps"] = model_capabilities(tags)  # e.g. which models can see images or call tools
+        caps["job_types"] += ["chat", "embed", "pull"]  # pull: the owner can ask this PC to download a model
+        caps["runtimes"].append("ollama")
     from shanidar.worker.runners import ALLOWED_IMAGES
-    images = docker_images(ALLOWED_IMAGES)
+    d = docker_info()
+    images = docker_images(ALLOWED_IMAGES) if d else None
+    if d:
+        caps["runtimes"].append("docker")
+        caps["docker_gpu"] = bool(d["docker_gpu"] and use_gpu)
     if images:
         caps["images"] = images
         caps["job_types"].append("batch")
+    if bench:
+        caps["bench"] = bench
     if job_types is not None:
         caps["job_types"] = [t for t in caps["job_types"] if t in job_types]
     return caps

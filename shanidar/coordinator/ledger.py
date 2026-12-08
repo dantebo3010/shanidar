@@ -9,6 +9,8 @@ def work_units(job_type: str, result: dict) -> tuple[float, str]:
     """Measured useful work for a finished job — never time merely connected."""
     if job_type == "chat":
         return float(result.get("eval_count", 0)), "chat_token"
+    if job_type == "embed":
+        return float(result.get("prompt_eval_count", 0)), "embed_token"
     if job_type == "batch":
         return float(result.get("normalized_seconds", 0)), "batch_second"
     return 0.0, job_type

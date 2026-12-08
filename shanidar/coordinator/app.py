@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field, ValidationError
 from shanidar import config
 import httpx
 
-from shanidar.coordinator import auth, gateway, jobs, leases, ledger, providers
+from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
+                                  pulls)
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -39,6 +40,17 @@ class NewJob(BaseModel):
     type: Literal["chat", "echo", "batch"]
     spec: dict[str, Any]
     requirements: dict[str, Any] = {}
+    classification: Literal["public", "private"] = "public"
+    name: str | None = Field(None, max_length=120)
+
+
+class NewGroup(BaseModel):
+    """One job split into many pieces: each grid combination / params entry becomes its own batch job."""
+    name: str = Field(min_length=1, max_length=120)
+    base: dict[str, Any]
+    grid: dict[str, list[Any]] | None = None
+    params: list[dict[str, Any]] | None = None
+    reduce: str = "collect"
     classification: Literal["public", "private"] = "public"
 
 
@@ -65,6 +77,12 @@ class RegisterWorker(BaseModel):
 class Heartbeat(BaseModel):
     caps: dict[str, Any] | None = None
     paused: bool = False
+    low_memory: bool = False       # owner's PC is short of RAM: no new model jobs (running work continues)
+    memory_note: str | None = Field(None, max_length=200)
+
+
+def worker_state(paused: bool, low_memory: bool) -> str:
+    return "paused" if paused else "low_memory" if low_memory else "online"
 
 
 class LogLine(BaseModel):
@@ -77,6 +95,7 @@ class Result(BaseModel):
 
 class Failure(BaseModel):
     error: str
+    retryable: bool = True  # False: the job can't succeed on any worker (don't burn the other attempts)
 
 
 class StreamChunk(BaseModel):
@@ -97,19 +116,24 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
         app.state.db = Database(data_dir / "shanidar.db")
         app.state.storage = Storage(data_dir)
         app.state.streams = {}  # job_id -> {"attempt", "text"}: live partial output, memory only
+        app.state.progress = {}  # job_id -> {"status", "completed", "total", "at"}: e.g. model download progress
         app.state.keybox = providers.KeyBox(data_dir)
         if not hasattr(app.state, "http"):  # tests may inject a mock transport before startup
             app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10))
         _bootstrap_admin(app.state.db.conn, data_dir)
         stop = threading.Event()
         if sweep:
-            threading.Thread(target=_sweeper, args=(app.state.db, stop), daemon=True).start()
+            threading.Thread(target=_sweeper, args=(app.state.db, app.state.storage, stop), daemon=True).start()
         yield
         stop.set()
 
     app = FastAPI(title="shanidar coordinator", lifespan=lifespan)
     _routes(app)
     gateway.register(app)
+    plugins.register(app)
+    pulls.register(app)
+    agents.register(app)  # autonomous agents; resumes running agents after a restart
+    files.register(app)   # workspaces and files on trusted storage
     return app
 
 
@@ -122,12 +146,13 @@ def _bootstrap_admin(conn, data_dir: Path) -> None:
     print(f"\n*** Created admin user. API key saved to {data_dir / 'admin.key'} ***\n")
 
 
-def _sweeper(db: Database, stop: threading.Event) -> None:
+def _sweeper(db: Database, storage: Storage, stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             requeued = leases.expire(db.conn, now())
             if requeued:
                 print(f"[sweeper] lease expired -> requeued/failed jobs {requeued}")
+            groups.settle(db.conn, storage)  # backups for stragglers, finish split jobs
         except Exception as e:  # keep sweeping even if one pass fails
             print(f"[sweeper] error: {e}")
         stop.wait(1.0)
@@ -145,7 +170,8 @@ def _routes(app: FastAPI) -> None:
 
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC / "index.html")
+        # no-cache: browsers revalidate, so users never keep a stale UI after an update
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/health")
     def health():
@@ -199,12 +225,20 @@ def _routes(app: FastAPI) -> None:
 
     _chats_today = gateway.community_chats_today
 
+    def _storage(state, user_id: int) -> dict:
+        files._ready(state)
+        u = files.usage(state.db.conn, user_id)
+        return {k: u[k] for k in ("used_bytes", "quota_bytes", "files", "max_file_bytes")}
+
     @app.get("/me")
-    def me(user=Depends(auth.current_user), conn=Depends(db)):
+    def me(request: Request, user=Depends(auth.current_user), conn=Depends(db)):
         return {"id": user["id"], "name": user["name"], "is_admin": bool(user["is_admin"]),
                 "balance": ledger.balance(conn, user["id"]),
                 "free_chats": {"used_24h": _chats_today(conn, user["id"]),
-                               "limit": None if user["is_admin"] else config.FREE_CHATS_PER_DAY}}
+                               "limit": None if user["is_admin"] else config.FREE_CHATS_PER_DAY},
+                "free_embeds": {"used_24h": gateway.community_embeds_today(conn, user["id"]),
+                                "limit": None if user["is_admin"] else config.FREE_EMBEDS_PER_DAY},
+                "storage": _storage(request.app.state, user["id"])}
 
     # ----- jobs -----
     _create_job = jobs.create_job
@@ -219,8 +253,50 @@ def _routes(app: FastAPI) -> None:
                 raise HTTPException(422, e.errors(include_url=False, include_context=False))
             spec = b.model_dump()
             # placement needs are derived from the spec so they can't disagree with what will run
-            req.update(image=b.image, min_cpus=b.cpus, min_ram_gb=b.memory_mb / 1024, needs_gpu=b.gpu)
-        return _create_job(conn, user, body.type, spec, req, body.classification)
+            req.update(jobs.batch_requirements(spec))
+        return _create_job(conn, user, body.type, spec, req, body.classification, body.name)
+
+    # ----- split jobs (groups) -----
+    @app.post("/groups")
+    def create_group(body: NewGroup, user=Depends(auth.current_user), conn=Depends(db)):
+        try:
+            base = BatchSpec(**body.base).model_dump()
+            param_sets = groups.expand(body.grid, body.params)
+            groups.check_reducer(body.reduce)
+        except ValidationError as e:
+            raise HTTPException(422, e.errors(include_url=False, include_context=False))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        return groups.create(conn, user, body.name, base, param_sets, body.reduce, body.classification)
+
+    @app.get("/groups")
+    def list_groups(user=Depends(auth.current_user), conn=Depends(db), st=Depends(storage), limit: int = 30):
+        q = "SELECT id FROM jobs WHERE type = 'group'" + ("" if user["is_admin"] else " AND user_id = ?") \
+            + " ORDER BY id DESC LIMIT ?"
+        args = (limit,) if user["is_admin"] else (user["id"], limit)
+        out = []
+        for r in conn.execute(q, args).fetchall():
+            g = groups.view(conn, st, r["id"])
+            g.pop("children"); g.pop("log", None); g.pop("events", None)
+            out.append(g)
+        return out
+
+    @app.get("/groups/{gid}")
+    def get_group(gid: int, user=Depends(auth.current_user), conn=Depends(db), st=Depends(storage)):
+        g = groups.view(conn, st, gid)
+        if g["type"] != "group" or (g["user_id"] != user["id"] and not user["is_admin"]):
+            raise HTTPException(404, "group not found")
+        return g
+
+    @app.post("/jobs/{job_id}/cancel")
+    def cancel_job(job_id: int, user=Depends(auth.current_user), conn=Depends(db), st=Depends(storage)):
+        j = _job_view(conn, st, job_id)
+        if j["user_id"] != user["id"] and not user["is_admin"]:
+            raise HTTPException(404, "job not found")
+        ids = groups.cancel(conn, job_id)
+        if not ids:
+            raise HTTPException(409, f"job is already {j['state']}")
+        return {"cancelled": ids}
 
     @app.post("/chat")
     def chat(body: ChatRequest, user=Depends(auth.current_user), conn=Depends(db)):
@@ -254,10 +330,12 @@ def _routes(app: FastAPI) -> None:
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.get("/jobs/{job_id}")
-    def get_job(job_id: int, user=Depends(auth.current_user), conn=Depends(db), st=Depends(storage)):
+    def get_job(job_id: int, request: Request, user=Depends(auth.current_user), conn=Depends(db),
+                st=Depends(storage)):
         job = _job_view(conn, st, job_id, with_detail=True)
         if job["user_id"] != user["id"] and not user["is_admin"]:
             raise HTTPException(404, "job not found")
+        job["progress"] = pulls.progress_view(request.app.state, job)
         return job
 
     # ----- read-only views -----
@@ -295,7 +373,10 @@ def _routes(app: FastAPI) -> None:
 
     @app.post("/worker/heartbeat")
     def heartbeat(body: Heartbeat, w=Depends(auth.current_worker), conn=Depends(db)):
-        state = "paused" if body.paused else "online"
+        state = worker_state(body.paused, body.low_memory)
+        if state != w["state"] and "low_memory" in (state, w["state"]):
+            log_event(conn, "low_memory" if state == "low_memory" else "memory_ok", None, w["id"],
+                      (body.memory_note or "")[:200])
         with tx(conn):
             if body.caps is not None:
                 conn.execute("UPDATE workers SET caps = ? WHERE id = ?", (json.dumps(body.caps), w["id"]))
@@ -304,11 +385,15 @@ def _routes(app: FastAPI) -> None:
         return {"state": state, "jobs": held}
 
     @app.post("/worker/lease")
-    def lease(w=Depends(auth.current_worker), conn=Depends(db), wait: float = config.LONG_POLL_S):
-        """Long-poll: returns a job as soon as one fits this worker, or 204 after `wait` seconds."""
-        if w["state"] == "offline":
+    def lease(w=Depends(auth.current_worker), conn=Depends(db), wait: float = config.LONG_POLL_S,
+              low_memory: bool = False):
+        """Long-poll: returns a job as soon as one fits this worker, or 204 after `wait` seconds.
+        `low_memory` is measured by the worker right before asking, so it can't be handed a model job in
+        the seconds between two heartbeats."""
+        want = worker_state(False, low_memory)
+        if w["state"] in ("offline", "online", "low_memory") and w["state"] != want:
             with tx(conn):
-                conn.execute("UPDATE workers SET state = 'online' WHERE id = ?", (w["id"],))
+                conn.execute("UPDATE workers SET state = ? WHERE id = ?", (want, w["id"]))
         deadline = time.monotonic() + min(wait, 60)
         while True:
             me = row(conn.execute("SELECT * FROM workers WHERE id = ?", (w["id"],)).fetchone())
@@ -321,9 +406,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.post("/worker/jobs/{job_id}/log")
     def job_log(job_id: int, body: LogLine, w=Depends(auth.current_worker), conn=Depends(db), st=Depends(storage)):
-        if not conn.execute("SELECT 1 FROM leases WHERE job_id = ? AND worker_id = ? AND status = 'active'",
-                            (job_id, w["id"])).fetchone():
-            raise HTTPException(409, "you do not hold this job")
+        _require_lease(conn, job_id, w["id"])
         st.append_log(job_id, f"[worker {w['id']}] {body.text}")
         return {"ok": True}
 
@@ -341,8 +424,8 @@ def _routes(app: FastAPI) -> None:
         return {"ok": True, "credit": out["credit"]}
 
     def _require_lease(conn, job_id: int, worker_id: int) -> None:
-        if not conn.execute("SELECT 1 FROM leases WHERE job_id = ? AND worker_id = ? AND status = 'active'",
-                            (job_id, worker_id)).fetchone():
+        """The worker must hold the job; its activity also counts as a sign of life (extends the lease)."""
+        if not leases.touch(conn, job_id, worker_id, now()):
             raise HTTPException(409, "you do not hold this job")
 
     @app.put("/worker/jobs/{job_id}/checkpoint")
@@ -381,7 +464,7 @@ def _routes(app: FastAPI) -> None:
 
     @app.post("/worker/jobs/{job_id}/fail")
     def job_fail(job_id: int, body: Failure, w=Depends(auth.current_worker), conn=Depends(db), st=Depends(storage)):
-        state = leases.fail(conn, w, job_id, body.error, now())
+        state = leases.fail(conn, w, job_id, body.error, now(), body.retryable)
         if state is None:
             raise HTTPException(409, "lease no longer held")
         st.append_log(job_id, f"[worker {w['id']}] ERROR {body.error}")

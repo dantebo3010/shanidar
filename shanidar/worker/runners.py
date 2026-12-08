@@ -17,6 +17,21 @@ from shanidar.worker.probe import OLLAMA_URL
 # Keep the model loaded in VRAM between jobs: a cold load from disk can take minutes, a warm reply ~1s.
 KEEP_ALIVE = "30m"
 
+# A stalled Ollama (no bytes at all, e.g. stuck unloading another model) fails the attempt after this many
+# seconds so the job can be retried, instead of holding it for 10 minutes. It must still cover a cold model
+# load from disk (seen: ~160 s on this laptop the first time), so it is not tiny.
+CHAT_READ_TIMEOUT = float(os.environ.get("SHANIDAR_OLLAMA_READ_TIMEOUT", "180"))
+# Upper bound on generated tokens per chat job; a client's max_tokens can lower it, never raise it.
+MAX_OUTPUT_TOKENS = int(os.environ.get("SHANIDAR_MAX_OUTPUT_TOKENS", "4096"))
+
+
+def chat_options(spec: dict) -> dict:
+    """Ollama options with the output cap applied (num_predict <= 0 means 'unlimited' to Ollama)."""
+    opts = dict(spec.get("options") or {})
+    n = opts.get("num_predict")
+    opts["num_predict"] = MAX_OUTPUT_TOKENS if not isinstance(n, int) or n <= 0 else min(n, MAX_OUTPUT_TOKENS)
+    return opts
+
 # Images this worker's owner allows to run. A coordinator cannot make a worker run anything else.
 ALLOWED_IMAGES = [i for i in os.environ.get("SHANIDAR_ALLOWED_IMAGES", "shanidar/py-numpy:1").split(",") if i]
 
@@ -45,24 +60,41 @@ def run_echo(spec: dict, ctx) -> dict:
     return {"echo": spec.get("message", ""), "slept": secs}
 
 
+class JobError(Exception):
+    """The job itself can't succeed anywhere (e.g. the model doesn't support tools): don't retry it."""
+
+
 def run_chat(spec: dict, ctx) -> dict:
-    """Streams tokens from Ollama and forwards them to the coordinator in small batches (~150 ms)."""
-    ctx.log(f"ollama chat model={spec['model']}")
-    text, pending, last_flush, final = [], [], time.monotonic(), {}
+    """Streams tokens from Ollama and forwards them to the coordinator in small batches (~150 ms).
+    With `tools`, the model may answer with tool calls instead of (or as well as) text."""
+    ctx.log(f"ollama chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
+    text, pending, last_flush, final, tool_calls = [], [], time.monotonic(), {}, []
     with httpx.stream(
         "POST", f"{OLLAMA_URL}/api/chat",
         json={"model": spec["model"], "messages": spec["messages"], "stream": True, "keep_alive": KEEP_ALIVE,
-              **({"options": spec["options"]} if spec.get("options") else {})},
-        timeout=httpx.Timeout(600, connect=5),
+              "options": chat_options(spec),
+              **({"tools": spec["tools"]} if spec.get("tools") else {})},
+        timeout=httpx.Timeout(CHAT_READ_TIMEOUT, connect=5),
     ) as r:
-        r.raise_for_status()
+        if r.status_code >= 400:
+            r.read()
+            try:
+                msg = r.json().get("error", r.text)
+            except Exception:
+                msg = r.text
+            # 4xx from Ollama = the request itself is wrong for this model (e.g. "does not support tools")
+            raise (JobError if 400 <= r.status_code < 500 else RuntimeError)(f"ollama {r.status_code}: {msg}")
         for line in r.iter_lines():
             if not line:
                 continue
+            if ctx.should_stop():  # cancelled (e.g. its agent task was cancelled) or owner paused: free the GPU now
+                raise Released("chat stopped")
             d = json.loads(line)
             if d.get("error"):
                 raise RuntimeError(d["error"])
-            piece = d.get("message", {}).get("content", "")
+            msg = d.get("message", {})
+            tool_calls.extend(msg.get("tool_calls") or [])
+            piece = msg.get("content", "")
             if piece:
                 text.append(piece)
                 pending.append(piece)
@@ -71,14 +103,80 @@ def run_chat(spec: dict, ctx) -> dict:
                 pending, last_flush = [], time.monotonic()
             if d.get("done"):
                 final = d
-    ctx.log(f"done: {final.get('eval_count', 0)} tokens in {final.get('total_duration', 0) / 1e9:.1f}s")
+    ctx.log(f"done: {final.get('eval_count', 0)} tokens in {final.get('total_duration', 0) / 1e9:.1f}s"
+            + (f", {len(tool_calls)} tool call(s)" if tool_calls else ""))
     return {
         "model": final.get("model", spec["model"]),
-        "message": {"role": "assistant", "content": "".join(text)},
+        "message": {"role": "assistant", "content": "".join(text),
+                    **({"tool_calls": tool_calls} if tool_calls else {})},
         "eval_count": final.get("eval_count", 0),
         "prompt_eval_count": final.get("prompt_eval_count", 0),
         "total_duration_s": final.get("total_duration", 0) / 1e9,
     }
+
+
+def run_embed(spec: dict, ctx) -> dict:
+    """Embeddings for a list of texts via Ollama /api/embed (one call, all inputs)."""
+    ctx.log(f"ollama embed model={spec['model']} inputs={len(spec['input'])}")
+    r = httpx.post(f"{OLLAMA_URL}/api/embed", json={"model": spec["model"], "input": spec["input"],
+                                                  "keep_alive": KEEP_ALIVE}, timeout=httpx.Timeout(600, connect=5))
+    if r.status_code >= 400:
+        try:
+            msg = r.json().get("error", r.text)
+        except Exception:
+            msg = r.text
+        raise (JobError if r.status_code < 500 else RuntimeError)(f"ollama {r.status_code}: {msg}")
+    d = r.json()
+    vecs = d.get("embeddings") or []
+    if len(vecs) != len(spec["input"]):
+        raise RuntimeError(f"expected {len(spec['input'])} embeddings, got {len(vecs)}")
+    return {"model": spec["model"], "embeddings": vecs, "prompt_eval_count": d.get("prompt_eval_count", 0),
+            "dimensions": len(vecs[0]) if vecs else 0}
+
+
+def run_pull(spec: dict, ctx) -> dict:
+    """Download an Ollama model onto this PC, reporting progress (bytes summed over all layers)."""
+    model = spec["model"]
+    ctx.log(f"ollama pull {model}")
+    layers: dict[str, tuple[int, int]] = {}
+    status, last = "starting", 0.0
+    with httpx.stream("POST", f"{OLLAMA_URL}/api/pull", json={"model": model, "stream": True},
+                      timeout=httpx.Timeout(None, connect=10)) as r:
+        if r.status_code >= 400:
+            r.read()
+            raise (JobError if r.status_code < 500 else RuntimeError)(f"ollama {r.status_code}: {r.text[:300]}")
+        for line in r.iter_lines():
+            if not line:
+                continue
+            if ctx.should_stop():  # cancelled or owner paused: Ollama keeps the partial download for next time
+                raise Released("pull stopped")
+            d = json.loads(line)
+            if d.get("error"):
+                err = d["error"]
+                # unknown model / bad name can't succeed anywhere; network trouble can be retried
+                raise (JobError if any(s in err for s in ("not exist", "not found", "invalid")) else RuntimeError)(err)
+            status = d.get("status", status)
+            if d.get("digest") and d.get("total"):
+                layers[d["digest"]] = (d.get("completed", 0), d["total"])
+            if time.monotonic() - last > 1 or status == "success":
+                done, total = sum(c for c, _ in layers.values()), sum(t for _, t in layers.values())
+                ctx.progress({"status": status, "completed": done, "total": total})
+                last = time.monotonic()
+    if status != "success":
+        raise RuntimeError(f"pull ended with status '{status}'")
+    total = sum(t for _, t in layers.values())
+    ctx.log(f"pulled {model} ({total / 2**30:.2f} GB)")
+    ctx.models_changed()
+    return {"model": model, "status": "success", "bytes": total}
+
+
+def container_user() -> str:
+    """Non-root user the job runs as. On Linux/macOS bind-mounted folders keep the host's ownership, so
+    the job runs as the worker's own (non-root) user to be able to write /ckpt and /out. Docker Desktop
+    on Windows doesn't map ownership, so the image's unprivileged user 10001 is used there."""
+    if hasattr(os, "getuid") and os.getuid() != 0:
+        return f"{os.getuid()}:{os.getgid()}"
+    return "10001:10001"
 
 
 def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path) -> list[str]:
@@ -92,7 +190,7 @@ def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path) -> list[str]:
         "--pids-limit", "256",
         "--cpus", str(spec.get("cpus", 2)),
         "--memory", f"{int(spec.get('memory_mb', 1024))}m",
-        "--user", "10001:10001",
+        "--user", container_user(),
         "-v", f"{ckpt}:/ckpt", "-v", f"{out}:/out",
     ]
     if spec.get("gpu"):
@@ -145,12 +243,18 @@ def run_batch(spec: dict, ctx) -> dict:
     if proc.returncode != 0:
         raise RuntimeError(f"container exited with code {proc.returncode}")
     if not result_file.exists():
-        raise RuntimeError("job finished without writing /out/result.json")
+        # The program ran to completion but never produced a result (e.g. a plugin that never calls output()).
+        # It would do exactly the same on every PC, so fail once instead of burning all retries.
+        raise JobError("the job finished without writing a result (/out/result.json); "
+                       "plugin scripts must call output(...)")
     result = json.loads(result_file.read_text(encoding="utf-8"))
-    # PLACEHOLDER normalisation: wall seconds x CPU limit. A real benchmark-based factor comes later.
-    result["normalized_seconds"] = round(elapsed * float(spec.get("cpus", 2)), 2)
+    # Work = wall seconds x CPU limit x this PC's measured speed (1.0 = reference laptop), so a slow PC that
+    # takes twice as long earns the same for the same piece. Still a first approximation, not final economics.
+    score = float(getattr(ctx, "cpu_score", 1.0) or 1.0)
+    result["normalized_seconds"] = round(elapsed * float(spec.get("cpus", 2)) * score, 2)
+    result["cpu_score"] = score
     result["wall_seconds"] = round(elapsed, 2)
     return result
 
 
-RUNNERS = {"echo": run_echo, "chat": run_chat, "batch": run_batch}
+RUNNERS = {"echo": run_echo, "chat": run_chat, "batch": run_batch, "pull": run_pull, "embed": run_embed}

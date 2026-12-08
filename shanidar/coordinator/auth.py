@@ -53,8 +53,10 @@ def _bearer(authorization: str | None) -> str:
     return authorization.removeprefix("Bearer ").strip()
 
 
-def current_user(request: Request, authorization: str | None = Header(None)) -> dict:
-    token = _bearer(authorization)
+def current_user(request: Request, authorization: str | None = Header(None),
+                 x_api_key: str | None = Header(None)) -> dict:
+    # Bearer for OpenAI-style clients; x-api-key for Anthropic-style clients (their SDK sends that header)
+    token = x_api_key.strip() if x_api_key and not authorization else _bearer(authorization)
     h = hash_token(token)
     u = request.app.state.db.conn.execute(
         "SELECT * FROM users WHERE api_key_hash = ?"

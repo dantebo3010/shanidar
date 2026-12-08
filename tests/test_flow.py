@@ -78,12 +78,37 @@ def test_dead_worker_lease_expires_and_job_moves_to_another_worker(env):
 
 def test_job_fails_after_max_attempts(env):
     c, admin = env
-    _, w = register(c, admin, "flaky")
+    flaky = [register(c, admin, f"flaky-{i}")[1] for i in range(config.MAX_ATTEMPTS)]
     job = chat_job(c, admin)
-    for _ in range(config.MAX_ATTEMPTS):
+    for w in flaky:  # each retry goes to a different PC
         assert c.post("/worker/lease", params={"wait": 0}, headers=w).json()["id"] == job["id"]
         c.post(f"/worker/jobs/{job['id']}/fail", json={"error": "boom"}, headers=w)
     assert c.get(f"/jobs/{job['id']}", headers=admin).json()["state"] == "failed"
+
+
+def test_only_capable_pc_may_retry_after_a_hiccup(env):
+    """Regression: the failed PC used to be excluded forever — with no other capable PC the job sat in the
+    queue indefinitely. One trusted worker + a private job + one retryable failure -> it gets it again."""
+    c, admin = env
+    _, only = register(c, admin, "only-trusted")
+    job = chat_job(c, customer(c, admin), classification="private")
+    assert c.post("/worker/lease", params={"wait": 0}, headers=only).json()["id"] == job["id"]
+    c.post(f"/worker/jobs/{job['id']}/fail", json={"error": "ollama hiccup"}, headers=only)
+    again = c.post("/worker/lease", params={"wait": 0}, headers=only)
+    assert again.status_code == 200 and again.json()["id"] == job["id"] and again.json()["attempts"] == 2
+    c.post(f"/worker/jobs/{job['id']}/complete", json={"result": {"eval_count": 3}}, headers=only)
+    assert c.get(f"/jobs/{job['id']}", headers=admin).json()["state"] == "succeeded"
+
+
+def test_pc_that_failed_a_job_does_not_get_it_back(env):
+    c, admin = env
+    _, broken = register(c, admin, "broken")
+    _, good = register(c, admin, "good")
+    job = chat_job(c, admin)
+    assert c.post("/worker/lease", params={"wait": 0}, headers=broken).json()["id"] == job["id"]
+    c.post(f"/worker/jobs/{job['id']}/fail", json={"error": "boom"}, headers=broken)
+    assert c.post("/worker/lease", params={"wait": 0}, headers=broken).status_code == 204
+    assert c.post("/worker/lease", params={"wait": 0}, headers=good).json()["id"] == job["id"]
 
 
 def test_untrusted_volunteer_gets_held_credit_and_no_private_jobs(env):

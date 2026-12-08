@@ -6,26 +6,131 @@
 
 Any tool that speaks the OpenAI API can point at  <coordinator>/v1  with a platform key.
 """
+import asyncio
+import base64
 import json
+import struct
 import time
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import auth, jobs, providers
+from shanidar.coordinator import anthropic_api, auth, groups, jobs, providers, scheduler
 from shanidar.coordinator.db import now, row, tx
 
 # Generation options passed through to Ollama on local/community routes (OpenAI name -> Ollama name).
 OLLAMA_OPTIONS = {"temperature": "temperature", "top_p": "top_p", "seed": "seed", "stop": "stop",
                   "max_tokens": "num_predict", "max_completion_tokens": "num_predict"}
 MODELS_CACHE_S = 600
+MAX_EMBED_INPUTS = 256
+MAX_EMBED_CHARS = 400_000
 
 
 class Connect(BaseModel):
     api_key: str = Field(min_length=8, max_length=500)
     base_url: str | None = None
+
+
+# ---------- fallback routing ----------
+# Opt-in only: a request falls back only to models the user listed (per request or as a saved rule).
+# Privacy order: your own PC > community workers (volunteers may see the prompt) > an outside provider
+# (a third-party company). Falling back to a LESS private route needs explicit allow_less_private.
+PRIVACY = {"local": 2, "community": 1, "provider": 0}
+PRIVACY_NAME = {"local": "your own PC", "community": "community workers", "provider": "an outside provider"}
+RETRYABLE_UPSTREAM = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+DEFAULT_FALLBACK_WAIT_S = 20.0
+MAX_CHAIN = 5
+
+RULES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS fallback_rules (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    model TEXT NOT NULL,
+    chain TEXT NOT NULL,                    -- json list of model ids, in order
+    allow_less_private INTEGER NOT NULL DEFAULT 0,
+    wait_s REAL,
+    PRIMARY KEY (user_id, model)
+);
+"""
+
+
+class Skip:
+    """This route can't serve the request right now; try the next model in the fallback chain."""
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+class FallbackRule(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+    fallback: list[str] = Field(min_length=1, max_length=MAX_CHAIN - 1)
+    allow_less_private: bool = False
+    wait_s: float | None = Field(None, ge=1, le=120)
+
+
+def check_chain(chain: list[str], allow_less_private: bool) -> None:
+    first = providers.route(chain[0]).kind
+    for mid in chain[1:]:
+        kind = providers.route(mid).kind
+        if PRIVACY[kind] < PRIVACY[first] and not allow_less_private:
+            raise ValueError(
+                f"falling back from {chain[0]} to {mid} would send your conversation from {PRIVACY_NAME[first]} "
+                f"to {PRIVACY_NAME[kind]}. Set allow_less_private to allow that.")
+
+
+def fallback_chain(conn, user: dict, model_id: str, body: dict) -> tuple[list[str], float]:
+    """[model, fallback1, ...] for this request: the request's own `fallback` list, else the user's saved rule."""
+    conn.executescript(RULES_SCHEMA)
+    fb, allow, wait_s = body.get("fallback"), bool(body.get("fallback_allow_less_private")), body.get("fallback_wait_s")
+    if fb is None:
+        rule = conn.execute("SELECT * FROM fallback_rules WHERE user_id = ? AND model = ?",
+                            (user["id"], model_id)).fetchone()
+        if rule:
+            fb, allow, wait_s = json.loads(rule["chain"]), bool(rule["allow_less_private"]), rule["wait_s"]
+    if fb is None:
+        return [model_id], DEFAULT_FALLBACK_WAIT_S
+    if not isinstance(fb, list) or not all(isinstance(m, str) and m for m in fb):
+        raise ValueError("fallback must be a list of model ids")
+    chain = list(dict.fromkeys([model_id, *fb]))[:MAX_CHAIN]
+    check_chain(chain, allow)
+    wait = float(wait_s) if wait_s is not None else DEFAULT_FALLBACK_WAIT_S
+    return chain, min(max(wait, 1.0), 120.0)
+
+
+def serving(user_id: int | None) -> tuple[str, tuple]:
+    """SQL condition for workers that would run a model job for this user: online PCs, plus the user's OWN
+    PCs that are low on memory (owner first protects owners from strangers' jobs, never from their own)."""
+    if user_id is None:
+        return "state = 'online'", ()
+    return "(state = 'online' OR (state = 'low_memory' AND owner_user_id = ?))", (user_id,)
+
+
+def community_has_model(conn, model: str, job_type: str = "chat", user_id: int | None = None) -> bool:
+    cond, args = serving(user_id)
+    for r in conn.execute(f"SELECT caps FROM workers WHERE {cond}", args):
+        caps = json.loads(r["caps"])
+        if job_type in caps.get("job_types", []) and scheduler.has_model(caps, model):
+            return True
+    return False
+
+
+LOW_MEMORY_WARNING = "your PC is low on memory; this may be slow"
+
+
+def low_memory_warning(conn, user_id: int, model: str, job_type: str) -> dict:
+    """Header for a local/ request when none of the user's PCs that have the model has memory to spare."""
+    have = [w for w in conn.execute("SELECT state, caps FROM workers WHERE owner_user_id = ? AND state IN "
+                                    "('online', 'low_memory')", (user_id,))
+            if job_type in json.loads(w["caps"]).get("job_types", []) and scheduler.has_model(json.loads(w["caps"]), model)]
+    return {"X-Shanidar-Warning": LOW_MEMORY_WARNING} if have and all(w["state"] == "low_memory" for w in have) else {}
+
+
+def _skipped_header(skipped: list | None) -> dict:
+    if not skipped:
+        return {}
+    return {"X-Shanidar-Fallback": "; ".join(f"{s['model']}: {s['reason']}" for s in skipped)
+            .encode("ascii", "replace").decode()}
 
 
 def community_chats_today(conn, user_id: int) -> int:
@@ -42,12 +147,113 @@ def check_free_quota(conn, user: dict) -> None:
                                  " local models and your own provider keys are not limited")
 
 
+def community_embeds_today(conn, user_id: int) -> int:
+    """Free-tier usage for embeddings: community embed requests in the last 24 h (local ones don't count)."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM jobs WHERE user_id = ? AND type = 'embed' AND created_at > ?"
+        " AND json_extract(requirements, '$.owner_only') IS NULL", (user_id, now() - 86400)).fetchone()[0]
+
+
+def check_free_embed_quota(conn, user: dict) -> None:
+    if not user["is_admin"] and community_embeds_today(conn, user["id"]) >= config.FREE_EMBEDS_PER_DAY:
+        raise HTTPException(429, f"free tier limit reached ({config.FREE_EMBEDS_PER_DAY} community embedding requests "
+                                 "per 24 h); local models and your own provider keys are not limited")
+
+
 def log_usage(conn, user_id, route, provider, model, job_id=None, prompt=None, completion=None, status=200):
     with tx(conn):
         conn.execute(
             "INSERT INTO usage(user_id, route, provider, model, job_id, prompt_tokens, completion_tokens, status,"
             " created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (user_id, route, provider, model, job_id, prompt, completion, status, now()))
+
+
+MAX_IMAGE_B64 = 15_000_000  # total base64 characters of images per request (~11 MB of image data)
+
+
+def _split_content(content) -> tuple[str, list[str]]:
+    """OpenAI content (a string or a list of parts) -> (text, [base64 images]) for Ollama.
+    Images must be inline data: URLs — the coordinator never fetches image links on a user's behalf.
+    Unknown part types raise instead of being dropped: a model must not answer about content it never saw."""
+    if content is None:
+        return "", []
+    if not isinstance(content, list):
+        return str(content), []
+    text, images = [], []
+    for p in content:
+        t = p.get("type") if isinstance(p, dict) else None
+        if t == "text":
+            text.append(p.get("text", ""))
+        elif t == "image_url":
+            url = (p.get("image_url") or {}).get("url", "") if isinstance(p.get("image_url"), dict) else str(p.get("image_url"))
+            if not url.startswith("data:image/") or ";base64," not in url:
+                raise ValueError("local/community models accept images only as inline base64 data: URLs "
+                                 "(data:image/png;base64,...), not links")
+            images.append(url.split(";base64,", 1)[1])
+        else:
+            raise ValueError(f"{t} content isn't supported on local/community models")
+    return "".join(text), images
+
+
+def count_images(messages: list[dict]) -> int:
+    """Validates content parts and returns how many images the request carries."""
+    total, size = 0, 0
+    for m in messages:
+        _, imgs = _split_content(m.get("content"))
+        total += len(imgs)
+        size += sum(map(len, imgs))
+    if size > MAX_IMAGE_B64:
+        raise ValueError(f"images too large (max about {MAX_IMAGE_B64 * 3 // 4 // 1_000_000} MB per request)")
+    return total
+
+
+def to_ollama_messages(messages: list[dict]) -> list[dict]:
+    """OpenAI chat messages -> Ollama /api/chat messages, including tool calls, tool results and images:
+      assistant.tool_calls[].function.arguments  JSON string -> object
+      {role: tool, tool_call_id}                 -> {role: tool, tool_name} (name looked up from the call)
+      image_url parts (data: URLs)               -> message.images [base64, ...]"""
+    names, out = {}, []
+    for m in messages:
+        role = m.get("role")
+        text, images = _split_content(m.get("content"))
+        msg = {"role": role, "content": text, **({"images": images} if images else {})}
+        if role == "assistant" and m.get("tool_calls"):
+            calls = []
+            for c in m["tool_calls"]:
+                fn = c.get("function", {})
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args) if args.strip() else {}
+                    except json.JSONDecodeError:
+                        args = {"_raw": args}
+                names[c.get("id")] = fn.get("name")
+                calls.append({"function": {"name": fn.get("name"), "arguments": args or {}}})
+            msg["tool_calls"] = calls
+        if role == "tool":
+            name = m.get("name") or names.get(m.get("tool_call_id"))
+            if name:
+                msg["tool_name"] = name
+        out.append(msg)
+    return out
+
+
+def to_openai_tool_calls(job_id: int, calls: list | None) -> list[dict]:
+    """Ollama tool calls -> OpenAI format (ids, type, arguments as a JSON string)."""
+    out = []
+    for i, c in enumerate(calls or []):
+        fn = c.get("function", {})
+        args = fn.get("arguments", {})
+        out.append({"id": f"call_{job_id}_{i}", "type": "function",
+                    "function": {"name": fn.get("name"),
+                                 "arguments": args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)}})
+    return out
+
+
+def cancel_abandoned(conn, job_id: int) -> None:
+    """The caller went away before the answer was done (closed the stream, agent cancelled): cancel the job so
+    the worker stops generating and frees its GPU. No-op if the job already finished."""
+    groups.cancel(conn, job_id, "cancelled: the client disconnected")
 
 
 def _oai_error(status: int, message: str, type_: str = "invalid_request_error") -> JSONResponse:
@@ -116,6 +322,40 @@ def register(app: FastAPI) -> None:
             raise HTTPException(404, "not connected")
         return {"ok": True}
 
+    # ---------- saved fallback rules ----------
+    @app.get("/routing/fallbacks")
+    def list_fallbacks(user=Depends(auth.current_user), conn=Depends(db)):
+        conn.executescript(RULES_SCHEMA)
+        return [{"model": r["model"], "fallback": json.loads(r["chain"]),
+                 "allow_less_private": bool(r["allow_less_private"]), "wait_s": r["wait_s"]}
+                for r in conn.execute("SELECT * FROM fallback_rules WHERE user_id = ? ORDER BY model", (user["id"],))]
+
+    @app.put("/routing/fallbacks")
+    def set_fallback(body: FallbackRule, user=Depends(auth.current_user), conn=Depends(db)):
+        conn.executescript(RULES_SCHEMA)
+        chain = list(dict.fromkeys([body.model, *body.fallback]))
+        try:
+            check_chain(chain, body.allow_less_private)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        with tx(conn):
+            conn.execute(
+                "INSERT INTO fallback_rules(user_id, model, chain, allow_less_private, wait_s) VALUES (?,?,?,?,?)"
+                " ON CONFLICT(user_id, model) DO UPDATE SET chain = excluded.chain,"
+                " allow_less_private = excluded.allow_less_private, wait_s = excluded.wait_s",
+                (user["id"], body.model, json.dumps(chain[1:]), int(body.allow_less_private), body.wait_s))
+        return {"model": body.model, "fallback": chain[1:], "allow_less_private": body.allow_less_private,
+                "wait_s": body.wait_s}
+
+    @app.delete("/routing/fallbacks/{model:path}")
+    def delete_fallback(model: str, user=Depends(auth.current_user), conn=Depends(db)):
+        conn.executescript(RULES_SCHEMA)
+        with tx(conn):
+            n = conn.execute("DELETE FROM fallback_rules WHERE user_id = ? AND model = ?", (user["id"], model)).rowcount
+        if not n:
+            raise HTTPException(404, "no fallback rule for that model")
+        return {"ok": True}
+
     @app.get("/usage")
     def usage(user=Depends(auth.current_user), conn=Depends(db), limit: int = 100):
         return [dict(r) for r in conn.execute(
@@ -126,7 +366,8 @@ def register(app: FastAPI) -> None:
     @app.get("/v1/models")
     async def models(request: Request, user=Depends(auth.current_user)):
         conn, out = request.app.state.db.conn, []
-        for r in conn.execute("SELECT owner_user_id, caps FROM workers WHERE state = 'online'"):
+        cond, args = serving(user["id"])
+        for r in conn.execute(f"SELECT owner_user_id, caps FROM workers WHERE {cond}", args):
             caps = json.loads(r["caps"])
             if "chat" not in caps.get("job_types", []):
                 continue
@@ -168,29 +409,143 @@ def register(app: FastAPI) -> None:
         messages = body.get("messages")
         if not isinstance(messages, list) or not messages:
             return _oai_error(400, "messages must be a non-empty list")
-        r = providers.route(model_id)
-        if r.kind == "provider":
-            return await _proxy(request, user, r, body)
-        return await _run_on_workers(request, user, r, model_id, body)
+        conn = request.app.state.db.conn
+        try:
+            chain, wait_s = fallback_chain(conn, user, model_id, body)
+        except ValueError as e:
+            return _oai_error(400, str(e))
+        skipped: list[dict] = []
+        for i, mid in enumerate(chain):
+            r = providers.route(mid)
+            can_skip = i < len(chain) - 1  # only skip when the user named something to fall back to
+            if r.kind == "provider":
+                res = await _proxy(request, user, r, body, can_skip, skipped)
+            else:
+                res = await _run_on_workers(request, user, r, mid, body, wait_s if can_skip else None, skipped)
+            if isinstance(res, Skip):
+                skipped.append({"model": mid, "reason": res.reason})
+                continue
+            return res
 
-    async def _proxy(request: Request, user: dict, r: providers.Route, body: dict):
+    anthropic_api.register(app, chat_completions)  # /v1/messages: Anthropic-format adapter over this gateway
+
+    @app.post("/v1/embeddings")
+    async def embeddings(request: Request, user=Depends(auth.current_user)):
+        """OpenAI-compatible embeddings. No fallback on purpose: vectors from different models are not
+        comparable, so silently switching model would corrupt a user's search index."""
+        try:
+            body = await request.json()
+        except Exception:
+            return _oai_error(400, "body must be JSON")
+        model_id = body.get("model")
+        if not model_id:
+            return _oai_error(400, "model is required (e.g. local/nomic-embed-text)")
+        inp = body.get("input")
+        texts = [inp] if isinstance(inp, str) else inp
+        if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
+            return _oai_error(400, "input must be a string or a non-empty list of strings (token arrays are not supported)")
+        if len(texts) > MAX_EMBED_INPUTS or sum(map(len, texts)) > MAX_EMBED_CHARS:
+            return _oai_error(413, f"at most {MAX_EMBED_INPUTS} inputs and {MAX_EMBED_CHARS:,} characters per request")
+        fmt = body.get("encoding_format") or "float"
+        if fmt not in ("float", "base64"):
+            return _oai_error(400, "encoding_format must be float or base64")
+        r = providers.route(model_id)
+        conn = request.app.state.db.conn
+        if r.kind == "provider":
+            creds = providers.get_credentials(conn, request.app.state.keybox, user["id"], r.provider)
+            if creds is None:
+                return _oai_error(400, f"connect your {providers.PROVIDERS[r.provider]['name']} API key first "
+                                       f"(PUT /connections/{r.provider})")
+            try:
+                resp = await request.app.state.http.post(
+                    f"{creds[0]}/embeddings", json={**body, "model": r.model},
+                    headers={**providers.auth_headers(r.provider, creds[1]), "Content-Type": "application/json"})
+            except httpx.HTTPError as e:
+                return _oai_error(502, f"{r.provider} unreachable: {e}", "upstream_error")
+            try:
+                data = resp.json()
+            except Exception:
+                data = {"error": {"message": resp.text[:500]}}
+            u = data.get("usage") or {}
+            log_usage(conn, user["id"], "provider", r.provider, r.model, None, u.get("prompt_tokens"), 0, resp.status_code)
+            return JSONResponse(data, status_code=resp.status_code,
+                                headers={"X-Shanidar-Route": f"provider:{r.provider}", "X-Shanidar-Model": model_id})
+        if body.get("dimensions"):
+            return _oai_error(400, "dimensions is not supported for local/community models (they return their native size)")
+        req = {"model": r.model}
+        if r.kind == providers.LOCAL:
+            req["owner_only"] = user["id"]
+            if not any(scheduler.has_model(json.loads(w["caps"]), r.model) and "embed" in json.loads(w["caps"]).get("job_types", [])
+                       for w in conn.execute("SELECT caps FROM workers WHERE owner_user_id = ? AND state IN "
+                                             "('online', 'low_memory')", (user["id"],))):
+                return _oai_error(404, f"none of your online machines has '{r.model}' (pull it: shanidar pull {r.model})",
+                                  "model_not_found")
+        else:
+            try:
+                check_free_embed_quota(conn, user)
+            except HTTPException as e:
+                return _oai_error(429, e.detail, "rate_limit_exceeded")
+            if not community_has_model(conn, r.model, "embed", user["id"]):
+                return _oai_error(404, f"no online community worker has '{r.model}' right now", "model_not_found")
+        job = jobs.create_job(conn, user, "embed", {"model": r.model, "input": texts}, req,
+                              "private" if r.kind == providers.LOCAL else "public")
+        final = None
+        async for kind, data in jobs.follow(request.app.state, job["id"], request.is_disconnected):
+            if kind == "done":
+                final = data
+        if final is None:
+            cancel_abandoned(conn, job["id"])
+            return _oai_error(499, "client disconnected")
+        res = final.get("result") or {}
+        log_usage(conn, user["id"], r.kind, None, r.model, job["id"], res.get("prompt_eval_count"), 0,
+                  200 if final["state"] == "succeeded" else 502)
+        if final["state"] != "succeeded":
+            err = final.get("error") or "job failed"
+            if err.startswith("JobError"):
+                return _oai_error(400, err.removeprefix("JobError: "), "invalid_request_error")
+            return _oai_error(502, err, "server_error")
+        vecs = res["embeddings"]
+        enc = (lambda v: base64.b64encode(struct.pack(f"<{len(v)}f", *v)).decode()) if fmt == "base64" else (lambda v: v)
+        tokens = res.get("prompt_eval_count", 0)
+        return JSONResponse({
+            "object": "list", "model": model_id,
+            "data": [{"object": "embedding", "index": i, "embedding": enc(v)} for i, v in enumerate(vecs)],
+            "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+            "shanidar": {"route": r.kind, "model": model_id, "job_id": job["id"], "worker_id": final["worker_id"],
+                         "dimensions": res.get("dimensions")},
+        }, headers={"X-Shanidar-Route": f"{r.kind}:job-{job['id']}", "X-Shanidar-Model": model_id,
+                    **(low_memory_warning(conn, user["id"], r.model, "embed") if r.kind == providers.LOCAL else {})})
+
+    async def _proxy(request: Request, user: dict, r: providers.Route, body: dict, can_skip: bool = False,
+                     skipped: list | None = None):
         """External provider with the user's own key. Runs on the coordinator only — keys never reach workers."""
         conn = request.app.state.db.conn
         creds = providers.get_credentials(conn, request.app.state.keybox, user["id"], r.provider)
         if creds is None:
+            if can_skip:
+                return Skip(f"no {r.provider} key connected")
             return _oai_error(400, f"connect your {providers.PROVIDERS[r.provider]['name']} API key first "
                                    f"(PUT /connections/{r.provider})")
+        route_headers = {"X-Shanidar-Route": f"provider:{r.provider}", "X-Shanidar-Model": f"{r.provider}/{r.model}",
+                         **_skipped_header(skipped)}
         base, key = creds
         http = request.app.state.http
         upstream = {**body, "model": r.model}
         headers = {**providers.auth_headers(r.provider, key), "Content-Type": "application/json"}
         if body.get("stream"):
             req = http.build_request("POST", f"{base}/chat/completions", json=upstream, headers=headers)
-            resp = await http.send(req, stream=True)
+            try:
+                resp = await http.send(req, stream=True)
+            except httpx.HTTPError as e:
+                if can_skip:
+                    return Skip(f"{r.provider} unreachable")
+                return _oai_error(502, f"{r.provider} unreachable: {e}", "upstream_error")
             log_usage(conn, user["id"], "provider", r.provider, r.model, status=resp.status_code)
             if resp.status_code >= 400:
                 detail = (await resp.aread()).decode(errors="replace")
                 await resp.aclose()
+                if can_skip and resp.status_code in RETRYABLE_UPSTREAM:
+                    return Skip(f"{r.provider} returned {resp.status_code}")
                 return _oai_error(resp.status_code, f"{r.provider}: {detail[:500]}", "upstream_error")
 
             async def passthrough():
@@ -199,9 +554,16 @@ def register(app: FastAPI) -> None:
                         yield chunk
                 finally:
                     await resp.aclose()
-            return StreamingResponse(passthrough(), media_type="text/event-stream",
-                                     headers={"X-Shanidar-Route": f"provider:{r.provider}"})
-        resp = await http.post(f"{base}/chat/completions", json=upstream, headers=headers)
+            return StreamingResponse(passthrough(), media_type="text/event-stream", headers=route_headers)
+        try:
+            resp = await http.post(f"{base}/chat/completions", json=upstream, headers=headers)
+        except httpx.HTTPError as e:
+            if can_skip:
+                return Skip(f"{r.provider} unreachable")
+            return _oai_error(502, f"{r.provider} unreachable: {e}", "upstream_error")
+        if can_skip and resp.status_code in RETRYABLE_UPSTREAM:
+            log_usage(conn, user["id"], "provider", r.provider, r.model, status=resp.status_code)
+            return Skip(f"{r.provider} returned {resp.status_code}")
         try:
             data = resp.json()
         except Exception:
@@ -209,31 +571,91 @@ def register(app: FastAPI) -> None:
         u = data.get("usage") or {}
         log_usage(conn, user["id"], "provider", r.provider, r.model, None,
                   u.get("prompt_tokens"), u.get("completion_tokens"), resp.status_code)
-        return JSONResponse(data, status_code=resp.status_code, headers={"X-Shanidar-Route": f"provider:{r.provider}"})
+        if skipped and isinstance(data, dict):
+            data["shanidar"] = {"route": "provider", "provider": r.provider, "model": f"{r.provider}/{r.model}",
+                                "skipped": skipped}
+        return JSONResponse(data, status_code=resp.status_code, headers=route_headers)
 
-    async def _run_on_workers(request: Request, user: dict, r: providers.Route, model_id: str, body: dict):
-        """Local (your own PC) or community: becomes a chat job on a worker; streamed back in OpenAI format."""
+    async def _run_on_workers(request: Request, user: dict, r: providers.Route, model_id: str, body: dict,
+                              wait_s: float | None = None, skipped: list | None = None):
+        """Local (your own PC) or community: becomes a chat job on a worker; streamed back in OpenAI format.
+        With wait_s (a fallback exists), a job no worker picks up within wait_s is cancelled -> Skip."""
         conn = request.app.state.db.conn
+        can_skip = wait_s is not None
         req = {"model": r.model}
         if r.kind == providers.LOCAL:
             req["owner_only"] = user["id"]
             mine = [row(w) for w in conn.execute(
-                "SELECT * FROM workers WHERE owner_user_id = ? AND state = 'online'", (user["id"],))]
-            if not any(r.model in (w["caps"] or {}).get("models", []) for w in mine):
+                "SELECT * FROM workers WHERE owner_user_id = ? AND state IN ('online', 'low_memory')", (user["id"],))]
+            if not any(scheduler.has_model(w["caps"], r.model) for w in mine):
+                if can_skip:
+                    return Skip(f"none of your online machines has {r.model}")
                 return _oai_error(404, f"none of your online machines has '{r.model}'. Start a worker on your PC "
                                        "and pull the model with Ollama (ollama pull <model>).", "model_not_found")
         else:
             try:
                 check_free_quota(conn, user)
             except HTTPException as e:
+                if can_skip:
+                    return Skip("free community limit reached")
                 return _oai_error(429, e.detail, "rate_limit_exceeded")
+            if not community_has_model(conn, r.model, "chat", user["id"]):
+                if can_skip:
+                    return Skip(f"no online community worker has {r.model}")
+                # don't queue a job nobody can run (the request would wait forever)
+                return _oai_error(404, f"no online community worker has '{r.model}' right now. Try another model "
+                                       "(GET /v1/models) or add a fallback.", "model_not_found")
         options = {o: body[k] for k, o in OLLAMA_OPTIONS.items() if body.get(k) is not None}
-        spec = {"model": r.model, "messages": body["messages"], **({"options": options} if options else {})}
+        try:
+            n_images = count_images(body["messages"])
+            ollama_messages = to_ollama_messages(body["messages"])
+        except ValueError as e:
+            if can_skip:
+                return Skip(str(e))
+            return _oai_error(400, str(e))
+        if n_images:
+            # only machines whose copy of this model reports Ollama's "vision" capability may take the job
+            cond, args = serving(user["id"])
+            q = f"SELECT caps FROM workers WHERE {cond}" + (" AND owner_user_id = ?" if r.kind == providers.LOCAL else "")
+            args = args + ((user["id"],) if r.kind == providers.LOCAL else ())
+            caps_list = [json.loads(w["caps"]) for w in conn.execute(q, args)]
+            if not any("chat" in cp.get("job_types", []) and scheduler.model_can(cp, r.model, "vision")
+                       for cp in caps_list):
+                if can_skip:
+                    return Skip(f"{r.model} can't see images")
+                return _oai_error(400, f"{r.model} can't see images (it has no vision capability). Use a vision "
+                                       "model such as gemma3, llava or qwen2.5vl, or a provider model.")
+            req["needs_vision"] = True
+        spec = {"model": r.model, "messages": ollama_messages, **({"options": options} if options else {})}
+        tools = body.get("tools")
+        if tools and body.get("tool_choice") != "none":
+            spec["tools"] = tools  # Ollama takes the OpenAI function-tool schema as-is
         job = jobs.create_job(conn, user, "chat", spec, req, "private" if r.kind == providers.LOCAL else "public")
         cid, route_tag = f"chatcmpl-{job['id']}", f"{r.kind}:job-{job['id']}"
+        if can_skip:
+            deadline = time.monotonic() + wait_s
+            while time.monotonic() < deadline:
+                state = conn.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"]
+                if state != "queued":
+                    break
+                await asyncio.sleep(0.25)
+            else:
+                groups.cancel(conn, job["id"], f"fallback: no worker picked it up within {wait_s:g}s")
+                if conn.execute("SELECT state FROM jobs WHERE id = ?", (job["id"],)).fetchone()["state"] == "cancelled":
+                    return Skip(f"no worker picked it up within {wait_s:g}s")
+        info = {"route": r.kind, "model": model_id, "job_id": job["id"], **({"skipped": skipped} if skipped else {})}
+        hdrs = {"X-Shanidar-Route": route_tag, "X-Shanidar-Model": model_id, **_skipped_header(skipped),
+                **(low_memory_warning(conn, user["id"], r.model, "chat") if r.kind == providers.LOCAL else {})}
 
         if body.get("stream"):
             async def sse():
+                try:
+                    async for piece in _sse_body():
+                        yield piece
+                finally:  # client closed the stream (or follow saw it disconnect): free the worker
+                    cancel_abandoned(conn, job["id"])
+
+            async def _sse_body():
                 sent_any = False
                 async for kind, data in jobs.follow(request.app.state, job["id"], request.is_disconnected):
                     if kind == "delta":
@@ -250,33 +672,45 @@ def register(app: FastAPI) -> None:
                             yield f"data: {json.dumps({'error': {'message': data.get('error') or 'job failed', 'type': 'server_error'}})}\n\n"
                             return
                         res = data["result"]
-                        yield _chunk(cid, model_id, {}, "stop", {
+                        calls = to_openai_tool_calls(job["id"], res.get("message", {}).get("tool_calls"))
+                        if calls:
+                            if not sent_any:
+                                yield _chunk(cid, model_id, {"role": "assistant", "content": None})
+                            yield _chunk(cid, model_id, {"tool_calls": [{"index": i, **c} for i, c in enumerate(calls)]})
+                        yield _chunk(cid, model_id, {}, "tool_calls" if calls else "stop", {
                             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0),
                                       "completion_tokens": res.get("eval_count", 0),
                                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
-                            "shanidar": {"route": r.kind, "job_id": job["id"], "worker_id": data["worker_id"]}})
+                            "shanidar": {**info, "worker_id": data["worker_id"]}})
                         yield "data: [DONE]\n\n"
                         return
-            return StreamingResponse(sse(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-cache", "X-Shanidar-Route": route_tag})
+            return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", **hdrs})
 
         final = None
         async for kind, data in jobs.follow(request.app.state, job["id"], request.is_disconnected):
             if kind == "done":
                 final = data
         if final is None:
+            cancel_abandoned(conn, job["id"])
             return _oai_error(499, "client disconnected")
         _finish_usage(conn, user, r, job["id"], final)
         if final["state"] != "succeeded":
-            return _oai_error(502, final.get("error") or "job failed", "server_error")
+            err = final.get("error") or "job failed"
+            if err.startswith("JobError"):  # the request can't work with this model (e.g. no tool support)
+                return _oai_error(400, err.removeprefix("JobError: "), "invalid_request_error")
+            return _oai_error(502, err, "server_error")
         res = final["result"]
+        calls = to_openai_tool_calls(job["id"], res["message"].get("tool_calls"))
+        message = {"role": "assistant", "content": res["message"].get("content") or (None if calls else "")}
+        if calls:
+            message["tool_calls"] = calls
         return JSONResponse({
             "id": cid, "object": "chat.completion", "created": int(final["created_at"]), "model": model_id,
-            "choices": [{"index": 0, "message": res["message"], "finish_reason": "stop"}],
+            "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if calls else "stop"}],
             "usage": {"prompt_tokens": res.get("prompt_eval_count", 0), "completion_tokens": res.get("eval_count", 0),
                       "total_tokens": res.get("prompt_eval_count", 0) + res.get("eval_count", 0)},
-            "shanidar": {"route": r.kind, "job_id": job["id"], "worker_id": final["worker_id"]},
-        }, headers={"X-Shanidar-Route": route_tag})
+            "shanidar": {**info, "worker_id": final["worker_id"]},
+        }, headers=hdrs)
 
     def _finish_usage(conn, user, r, job_id, final):
         res = final.get("result") or {}

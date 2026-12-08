@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS workers (
     token_hash TEXT UNIQUE NOT NULL,
     trusted INTEGER NOT NULL DEFAULT 0,
     caps TEXT NOT NULL DEFAULT '{}',        -- json: cpu_cores, ram_gb, gpu_name, vram_gb, models, job_types
-    state TEXT NOT NULL DEFAULT 'online',   -- online | paused | offline
+    state TEXT NOT NULL DEFAULT 'online',   -- online | low_memory | paused | offline
     reliability REAL NOT NULL DEFAULT 1.0,  -- 0..1, drops when leases expire
     last_seen REAL,
     last_poll REAL,                         -- when it last asked for work (idle signal)
@@ -135,8 +135,14 @@ ADDED_COLUMNS = {
     "users": {"password_hash": "TEXT"},
     "workers": {"verified_ok": "INTEGER NOT NULL DEFAULT 0", "verified_bad": "INTEGER NOT NULL DEFAULT 0"},
     "jobs": {"verifies_job_id": "INTEGER REFERENCES jobs(id)",
-             "verification": "TEXT"},  # on a volunteer's job: pending | passed | failed
+             "verification": "TEXT",            # on a volunteer's job: pending | passed | failed
+             "name": "TEXT",                    # human label (e.g. a Labs experiment name)
+             "parent_id": "INTEGER REFERENCES jobs(id)",      # piece of a split job (group)
+             "speculative_of": "INTEGER REFERENCES jobs(id)"},  # backup copy of a slow piece
 }
+
+# Job states: queued | leased | succeeded | failed | cancelled ; groups: running | succeeded | failed | cancelled
+TERMINAL = ("succeeded", "failed", "cancelled")
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -159,17 +165,35 @@ def init(conn: sqlite3.Connection) -> None:
     conn.executescript(LEDGER_INDEXES)
 
 
+class ThreadConn:
+    """Stand-in for a sqlite3.Connection that, on every call, uses the CALLING thread's own connection.
+
+    Why: FastAPI runs a sync dependency (`conn=Depends(db)`) and the sync endpoint in different thread-pool
+    threads, so a connection fetched in thread A was used in thread B while another request in thread A used
+    it too. Two threads on one connection gave "cannot start a transaction within a transaction" (heartbeat
+    500s) and "InterfaceError: bad parameter or other API misuse" (GET /jobs/94 500). With this proxy the
+    object can be passed between threads freely; each statement and transaction runs on its own thread's
+    connection. A transaction (`tx`) must begin and end in one thread, which all callers do (no await inside)."""
+
+    __slots__ = ("_db",)
+
+    def __init__(self, db: "Database"):
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db.thread_conn(), name)
+
+
 class Database:
-    """One SQLite connection per thread (FastAPI runs sync routes in a thread pool,
-    and a shared connection would interleave transactions)."""
+    """One SQLite connection per thread; `conn` is a proxy that always picks the calling thread's one."""
 
     def __init__(self, path: Path):
         self.path = path
         self._local = threading.local()
+        self.conn = ThreadConn(self)
         init(self.conn)
 
-    @property
-    def conn(self) -> sqlite3.Connection:
+    def thread_conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
         if c is None:
             c = self._local.conn = connect(self.path)

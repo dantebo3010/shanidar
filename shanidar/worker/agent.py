@@ -18,9 +18,13 @@ import httpx
 
 from shanidar import config
 from shanidar.worker import idle, probe
-from shanidar.worker.runners import RUNNERS, Released, warm_up
+from shanidar.worker.runners import RUNNERS, JobError, Released, warm_up
 
 HOME = Path(os.environ.get("SHANIDAR_WORKER_HOME", Path.home() / ".shanidar" / "worker"))
+CAPS_REFRESH_S = 60.0
+MODEL_JOB_TYPES = ("chat", "embed")   # same list as the coordinator's scheduler.MODEL_JOB_TYPES
+# well inside the lease TTL, so a slow coordinator leaves room for retries before the lease expires
+HEARTBEAT_TIMEOUT_S = max(2.0, config.LEASE_TTL_S / 3)
 
 
 def paused_flag(home: Path = HOME) -> Path:
@@ -30,6 +34,7 @@ def paused_flag(home: Path = HOME) -> Path:
 class JobContext:
     def __init__(self, worker: "Worker", job: dict):
         self.w, self.job_id, self.worker_id, self.attempt = worker, job["id"], worker.id, job["attempts"]
+        self.cpu_score = (worker.bench or {}).get("cpu_score", 1.0)
         self.workdir = worker.home / "jobs" / str(job["id"])
         self.workdir.mkdir(parents=True, exist_ok=True)
 
@@ -47,6 +52,17 @@ class JobContext:
                              json={"attempt": self.attempt, "delta": delta}, timeout=10)
         except Exception:
             pass
+
+    def progress(self, info: dict) -> None:
+        """Structured progress (e.g. a model download) shown to the user while the job runs."""
+        try:
+            self.w.http.post(f"/worker/jobs/{self.job_id}/progress", json=info, timeout=10)
+        except Exception:
+            pass
+
+    def models_changed(self) -> None:
+        """A model was added: re-advertise capabilities on the next heartbeat instead of within a minute."""
+        self.w.caps_dirty = True
 
     def should_stop(self) -> bool:
         return self.w.paused or self.job_id in self.w.lost_jobs
@@ -71,6 +87,11 @@ class Worker:
         self.current_job: int | None = None
         self.lost_jobs: set[int] = set()
         self.auto_reason: str | None = None
+        self.caps_dirty = False
+        self.low_memory_reason: str | None = None  # set while free RAM is under SHANIDAR_MIN_FREE_RAM_MB
+        self.latest_caps: dict | None = None   # last probe result; sent with the next heartbeat when new
+        self.caps_unsent = False
+        self._caps_lock = threading.Lock()
         self.home.mkdir(parents=True, exist_ok=True)
         cfg_path = self.home / "worker.json"
         cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
@@ -81,6 +102,12 @@ class Worker:
             self.use_gpu = cfg.get("use_gpu", True)
         if job_types is None:
             self.job_types = cfg.get("job_types")
+        # Speed benchmark: measured on first start and re-measured weekly (hardware rarely changes).
+        self.bench = cfg.get("bench")
+        if not self.bench or time.time() - self.bench.get("measured_at", 0) > 7 * 86400:
+            print("measuring CPU speed (2 s)…")
+            self.bench = probe.benchmark()
+            print(f"cpu_score {self.bench['cpu_score']} (1.0 = reference laptop)")
         if not cfg.get("token"):
             if not (name and api_key):
                 raise SystemExit("First run needs --name and --api-key (or SHANIDAR_API_KEY) to register.")
@@ -89,13 +116,17 @@ class Worker:
             r.raise_for_status()
             cfg = {"url": self.url, **r.json()}
             print(f"registered as worker {cfg['worker_id']} (trusted={cfg['trusted']})")
-        cfg.update(use_gpu=self.use_gpu, job_types=self.job_types)
+        cfg.update(use_gpu=self.use_gpu, job_types=self.job_types, bench=self.bench)
         cfg_path.write_text(json.dumps(cfg, indent=2))
         self.id, self.token = cfg["worker_id"], cfg["token"]
         self.http.headers["Authorization"] = f"Bearer {self.token}"
+        # Heartbeats get their own connection pool and a short timeout: a long lease poll or a checkpoint
+        # upload on self.http can't hold them up, and a slow coordinator is retried well inside the lease TTL.
+        self.hb_http = httpx.Client(base_url=self.url, headers={"Authorization": f"Bearer {self.token}"},
+                                    timeout=httpx.Timeout(HEARTBEAT_TIMEOUT_S, connect=3))
 
     def caps(self) -> dict:
-        return probe.capabilities(self.use_gpu, self.job_types)
+        return probe.capabilities(self.use_gpu, self.job_types, self.bench)
 
     @property
     def paused(self) -> bool:
@@ -109,23 +140,75 @@ class Worker:
                 self.auto_reason = reason
             self.stop.wait(2)
 
-    def heartbeat_loop(self) -> None:
-        """Renews job leases. If this stops (crash, unplugged, PC off) the coordinator requeues the job."""
-        last_caps = 0.0
+    def check_memory(self) -> str | None:
+        """Re-measure free memory; remembers (and prints changes of) the low-memory reason."""
+        try:
+            reason = idle.low_memory()
+        except Exception as e:  # never let a probe failure stop the worker
+            print(f"[memory] {e}")
+            reason = None
+        if reason != self.low_memory_reason and (reason is None) != (self.low_memory_reason is None):
+            print(f"[memory] {reason + ': not taking new model jobs' if reason else 'memory OK again'}")
+        self.low_memory_reason = reason
+        return reason
+
+    def memory_loop(self) -> None:
+        """Keeps the low-memory state fresh for heartbeats (cheap: one psutil call every 2 s)."""
         while not self.stop.is_set():
-            try:
-                body = {"paused": self.paused}
-                if time.monotonic() - last_caps > 60:  # refresh capabilities (e.g. new Ollama model) once a minute
-                    body["caps"], last_caps = self.caps(), time.monotonic()
-                r = self.http.post("/worker/heartbeat", json=body, timeout=10)
-                r.raise_for_status()
-                job = self.current_job
-                if job is not None and job not in r.json()["jobs"]:
-                    print(f"[heartbeat] lease on job {job} lost (reassigned) — stopping it")
-                    self.lost_jobs.add(job)
-            except Exception as e:
-                print(f"[heartbeat] {e}")
-            self.stop.wait(config.HEARTBEAT_S)
+            self.check_memory()
+            self.stop.wait(2)
+
+    def caps_loop(self) -> None:
+        """Re-probes capabilities (Ollama models, Docker, GPU) once a minute or right after a model pull.
+        Runs on its OWN thread: those probes can take many seconds when Ollama is busy generating or Docker
+        is slow under memory pressure, and they must never delay a heartbeat."""
+        last = time.monotonic() if self.latest_caps is not None else -1e9
+        while not self.stop.is_set():
+            if self.caps_dirty or time.monotonic() - last > CAPS_REFRESH_S:
+                self.caps_dirty = False
+                try:
+                    caps = self.caps()
+                    with self._caps_lock:
+                        self.latest_caps, self.caps_unsent = caps, True
+                except Exception as e:
+                    print(f"[caps] {e}")
+                last = time.monotonic()
+            self.stop.wait(1)
+
+    def heartbeat_once(self) -> bool:
+        """One heartbeat. Only reads in-memory state (no Ollama/Docker calls), on its own HTTP client with a
+        short timeout. Returns True if the coordinator answered."""
+        body = {"paused": self.paused, "low_memory": self.low_memory_reason is not None,
+                "memory_note": self.low_memory_reason}
+        with self._caps_lock:
+            sending_caps = self.caps_unsent and self.latest_caps is not None
+            if sending_caps:
+                body["caps"] = self.latest_caps
+        try:
+            r = self.hb_http.post("/worker/heartbeat", json=body)
+            r.raise_for_status()
+        except Exception as e:
+            print(f"[heartbeat] {e}")
+            return False
+        if sending_caps:
+            with self._caps_lock:
+                if self.latest_caps is body["caps"]:
+                    self.caps_unsent = False
+        job = self.current_job
+        if job is not None and job not in r.json()["jobs"]:
+            print(f"[heartbeat] lease on job {job} lost (reassigned) — stopping it")
+            self.lost_jobs.add(job)
+        return True
+
+    def heartbeat_loop(self) -> None:
+        """Renews job leases on a fixed beat (a slow request doesn't push the next one later); retries
+        quickly after a failure. If this stops (crash, unplugged, PC off) the coordinator requeues the job."""
+        next_at = time.monotonic()
+        while not self.stop.is_set():
+            ok = self.heartbeat_once()
+            t = time.monotonic()
+            next_at = max(next_at + config.HEARTBEAT_S, t) if ok else t + min(1.0, config.HEARTBEAT_S)
+            self.stop.wait(max(0.0, next_at - t))
 
     def run_job(self, job: dict) -> None:
         jid = job["id"]
@@ -141,7 +224,8 @@ class Worker:
             return
         except Exception as e:
             print(f"   job {jid} failed: {e}")
-            self.http.post(f"/worker/jobs/{jid}/fail", json={"error": f"{type(e).__name__}: {e}"})
+            self.http.post(f"/worker/jobs/{jid}/fail", json={"error": f"{type(e).__name__}: {e}",
+                                                             "retryable": not isinstance(e, JobError)})
             return
         finally:
             self.current_job = None
@@ -165,12 +249,35 @@ class Worker:
         except Exception:
             pass
 
+    def poll_once(self) -> None:
+        """Ask for one job and run it. Free memory is measured right before asking and sent along, so the
+        coordinator won't hand out a model job to a PC that has just run short."""
+        low = self.check_memory() is not None
+        r = self.http.post("/worker/lease", params={"wait": config.LONG_POLL_S, "low_memory": low})
+        if r.status_code == 204:
+            return
+        r.raise_for_status()
+        job = r.json()
+        # Memory can drop during the long poll: re-check before starting a STRANGER's model job and hand it
+        # straight back (not counted as an attempt). The owner's own jobs always run; work that is already
+        # running is never stopped for this.
+        if job["type"] in MODEL_JOB_TYPES and not job.get("owner_job") and self.check_memory():
+            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": f"worker {self.low_memory_reason}"})
+            print(f"   job {job['id']} handed back: {self.low_memory_reason}")
+            return  # the next lease request carries low_memory=True, so no model job is offered again
+        self.run_job(job)
+
     def run(self) -> None:
         self.cleanup_orphans()
+        self.check_memory()
+        threading.Thread(target=self.memory_loop, daemon=True).start()
+        threading.Thread(target=self.caps_loop, daemon=True).start()
         threading.Thread(target=self.heartbeat_loop, daemon=True).start()
         if self.auto_pause:
             threading.Thread(target=self.watch_owner, daemon=True).start()
-        if config.DEFAULT_CHAT_MODEL in self.caps()["models"]:
+        if self.low_memory_reason:  # don't fill the owner's RAM with a model nobody asked for yet
+            print(f"skipping model warm-up ({self.low_memory_reason})")
+        elif config.DEFAULT_CHAT_MODEL in self.caps()["models"]:
             print(f"loading {config.DEFAULT_CHAT_MODEL} into memory…")
             warm_up(config.DEFAULT_CHAT_MODEL)
         print(f"worker {self.id} polling {self.url} — Ctrl+C to stop")
@@ -179,11 +286,7 @@ class Worker:
                 time.sleep(2)
                 continue
             try:
-                r = self.http.post("/worker/lease", params={"wait": config.LONG_POLL_S})
-                if r.status_code == 204:
-                    continue
-                r.raise_for_status()
-                self.run_job(r.json())
+                self.poll_once()
             except httpx.HTTPError as e:
                 print(f"[lease] coordinator unreachable: {e}; retrying in 3s")
                 time.sleep(3)

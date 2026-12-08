@@ -8,14 +8,21 @@ from shanidar import config
 from shanidar.coordinator.db import log_event, now, row, tx
 
 
-def create_job(conn, user: dict, type_: str, spec: dict, requirements: dict, classification: str) -> dict:
+def batch_requirements(spec: dict) -> dict:
+    """Placement needs derived from a batch spec, so they can't disagree with what will actually run."""
+    return {"image": spec["image"], "min_cpus": spec.get("cpus", 2),
+            "min_ram_gb": spec.get("memory_mb", 1024) / 1024, "needs_gpu": bool(spec.get("gpu"))}
+
+
+def create_job(conn, user: dict, type_: str, spec: dict, requirements: dict, classification: str,
+               name: str | None = None) -> dict:
     t = now()
     with tx(conn):
         cur = conn.execute(
-            "INSERT INTO jobs(user_id, type, spec, requirements, classification, max_attempts, created_at, queued_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO jobs(user_id, type, spec, requirements, classification, max_attempts, created_at, queued_at,"
+            " name) VALUES (?,?,?,?,?,?,?,?,?)",
             (user["id"], type_, json.dumps(spec), json.dumps(requirements), classification,
-             config.MAX_ATTEMPTS, t, t),
+             config.MAX_ATTEMPTS, t, t, name),
         )
         log_event(conn, "submitted", cur.lastrowid, None, f"by {user['name']}")
     return row(conn.execute("SELECT * FROM jobs WHERE id = ?", (cur.lastrowid,)).fetchone())
@@ -54,7 +61,7 @@ async def follow(state, job_id: int, is_disconnected):
                 yield "delta", buf["text"][sent:]
                 streamed += buf["text"][sent:]
                 sent = len(buf["text"])
-        if j["state"] in ("succeeded", "failed"):
+        if j["state"] in ("succeeded", "failed", "cancelled"):
             final = job_view(conn, st, job_id, with_detail=True)
             # the live buffer is dropped on completion; deliver whatever text wasn't streamed yet
             full = ((final.get("result") or {}).get("message") or {}).get("content")

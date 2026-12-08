@@ -23,6 +23,13 @@ def test_private_job_may_run_on_requesters_own_untrusted_machine():
     assert feasible(j, mine)[0] and not feasible(j, theirs)[0]
 
 
+def test_untagged_model_name_means_latest():
+    assert feasible(job(model="all-minilm"), worker(1, models=["all-minilm:latest"]))[0]
+    assert feasible(job(model="all-minilm:latest"), worker(1, models=["all-minilm"]))[0]
+    assert not feasible(job(model="all-minilm:v2"), worker(1, models=["all-minilm:latest"]))[0]
+    assert feasible(job(model="huihui_ai/qwen3:8b"), worker(1, models=["huihui_ai/qwen3:8b"]))[0]
+
+
 def test_hard_requirements():
     assert not feasible(job(model="llama3.1:8b"), worker(1))[0]
     assert not feasible(job(min_vram_gb=16), worker(1))[0]
@@ -39,7 +46,7 @@ def test_pick_prefers_reliable_then_bigger_gpu_for_gpu_jobs():
 
 
 def test_cpu_jobs_go_to_cpu_workers_keeping_gpus_free():
-    gpu = worker(1, job_types=["batch"], images=["img"])
+    gpu = worker(1, job_types=["batch"], images=["img"], docker_gpu=True)
     cpu = worker(2, job_types=["batch"], images=["img"], gpu_name=None, vram_gb=0)
     assert pick(job(type="batch", image="img"), [gpu, cpu])["id"] == 2
     assert pick(job(type="batch", image="img", needs_gpu=True), [gpu, cpu])["id"] == 1

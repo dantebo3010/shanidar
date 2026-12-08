@@ -1,0 +1,85 @@
+# `shanidar code` — terminal coding assistant
+
+A small Claude Code-like assistant that works in the folder you start it in, powered by any Shanidar model.
+
+```
+cd my-project
+shanidar code                                   # interactive; default model local/qwen2.5-coder:7b
+shanidar code -p "fix the failing test"         # one task, then exit
+shanidar code --model local/llama3.1:8b
+shanidar code --model openai/gpt-4o-mini        # code leaves your PC: warning + one confirmation
+```
+
+Set a different default with `SHANIDAR_CODE_MODEL`. In the interactive session: `/model [name]` shows or switches
+the model, `/clear` forgets the conversation, `/exit` quits. The conversation is kept in memory only.
+
+## Where things run
+
+- **The model** runs where the model name says: `local/…` on your own PC (free, private; the default),
+  `community/…` on other people's PCs, `<provider>/…` with your own API key.
+- **The tools always run here, in the CLI, on your PC.** The coordinator and workers only ever see the
+  conversation text (what the model asked for and what the tools returned), never your disk.
+
+With a non-local model, the CLI prints a warning that files it reads and command output will be sent off the PC,
+and asks once per session. After that, each file read / listing / search still asks before its result is sent,
+unless you pass `--yes-reads`. With `local/` models, reads are free.
+
+## Tools
+
+| Tool | What it does | Asks you? |
+| --- | --- | --- |
+| `list_files` | recursive listing (max 400 entries) | no (local model) |
+| `read_file` | numbered lines, `offset`/`limit`, refuses binary files | no (local model) |
+| `search` | regular-expression search over files, optional `glob` (max 100 matches) | no (local model) |
+| `write_file` | create/overwrite a file — shows a diff first | **every time** |
+| `edit_file` | replace **one exact** occurrence of `old_string` — shows a diff | **every time** |
+| `run_command` | shell command in the project folder (`cmd.exe` on Windows, `sh` elsewhere), timeout 120 s (max 600), output cut to 10,000 characters | **every time** |
+
+Only `y`/`yes` approves; Enter, anything else, or end of input means no.
+
+`edit_file` fails (and tells the model why) if `old_string` is missing, appears more than once, or equals
+`new_string`, so a guessed edit cannot silently change the wrong place.
+
+## Safety rules
+
+- Paths outside the folder are refused (`..`, absolute paths, and symlinks that point out — paths are resolved
+  before the check, and listings/searches never descend into symlinked folders).
+- Hidden unless you name them in your own message: `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`,
+  and files matching `.env*`, `*.key`, `*.pem`. E.g. "check my .env" unlocks `.env` for that conversation.
+- Commands are shown verbatim before you approve them. There is no extra sandbox for approved commands —
+  they run as you, like typing them yourself.
+
+## Help for small local models
+
+Small models make predictable mistakes; the CLI guards against them:
+
+- **Edits before reading.** Models often send "read, edit, run" in one step, editing a file they have not
+  seen. In a step that mixes reads with changes/commands, only the reads run; the rest are answered "skipped:
+  look at the read results first".
+- **A failed change stops the step.** If an edit is refused, later calls in the same step (e.g. "run it") are
+  skipped, so the model can't report a run of unchanged code as a fix.
+- **Tool calls written as text.** Some models (qwen2.5-coder in Ollama) write the call as JSON in the reply
+  instead of a real tool call. A reply that is, or ends with, JSON naming one of the six tools is treated
+  as that call — it still goes through the same approvals.
+
+## Live results (laptop, RTX 3070 8 GB, 2026-12-08)
+
+Task: `stats.py` divides by `len(numbers) + 1`; "find the bug, fix it with edit_file, run it".
+
+- Tool layer: correct in every run — reads, refusals of bad edits, approval prompts, command output (`3.0`).
+- `llama3.1:8b`: finds the bug in its explanation, but sends wrong `old_string`s and then claims success.
+- `hermes3:8b`: explains the fix, doesn't apply it.
+- `qwen2.5-coder:7b` (the default): read the file, named the bug, sent the correct `edit_file` (as JSON text,
+  accepted), the diff was approved and the file was fixed (`python stats.py` → `4.0`), ~36 s including model
+  load. It then repeated the same edit (refused: already applied) and stopped without running the file
+  itself. One earlier run emitted the call with a stray extra `}`; that is now tolerated.
+
+Honest takeaway: 7–8B local models are good enough for small, well-described fixes, not for real refactors.
+Bigger local models (needs more VRAM, e.g. a 16 GB card) or a provider model via your own key do much better;
+the CLI is the same either way.
+
+## Tests
+
+`tests/test_code_agent.py`: path escapes, symlinks, hidden/secret files, exact-match edits, approve/reject via
+stdin, command timeout and truncation, off-PC warning, a scripted fake model doing read → edit → run → done,
+batch guards, JSON-text tool calls, REPL commands, CLI wiring.

@@ -6,11 +6,13 @@ Examples:
   shanidar chat --model local/gemma3:4b "hi"                         (your own PC, free)
   shanidar connect openai  then  shanidar chat --model openai/gpt-4o-mini "hi"
   shanidar models | shanidar connections | shanidar usage
+  shanidar plugins list | shanidar plugins run word-stats --input-json '{"text": "a b c"}' --wait
   shanidar submit-echo --sleep 30 hello
   shanidar submit-train --epochs 10 --epoch-seconds 2
   shanidar jobs | shanidar job 3 | shanidar workers | shanidar balance
   shanidar add-user alice
   shanidar worker pause | shanidar worker resume
+  shanidar code   (coding assistant in this folder)   shanidar code -p "fix the failing test"
 """
 import argparse
 import json
@@ -34,22 +36,187 @@ def _key(a) -> str:
 
 
 def _print(x) -> None:
-    print(json.dumps(x, indent=2, default=str))
+    print(json.dumps(x, indent=2, default=str, ensure_ascii=False))  # show Kurdish/Arabic text as letters
 
 
-def main() -> None:
+def _add_plugin_commands(sub) -> None:
+    pl = sub.add_parser("plugins", help="community plugins: reusable prompts and sandboxed scripts")
+    ps = pl.add_subparsers(dest="pcmd", required=True)
+    ls = ps.add_parser("list", help="the directory (public approved plugins + your own)")
+    ls.add_argument("--mine", action="store_true"); ls.add_argument("--installed", action="store_true")
+    ls.add_argument("-q", "--query", default="", help="search name/description/slug")
+    ls.add_argument("--kind", choices=["prompt", "script"])
+    sh = ps.add_parser("show"); sh.add_argument("slug")
+    cr = ps.add_parser("create", help="create a plugin from a file (prompt text or Python script)")
+    cr.add_argument("--name", required=True); cr.add_argument("--kind", choices=["prompt", "script"], required=True)
+    cr.add_argument("--file", required=True); cr.add_argument("--public", action="store_true")
+    cr.add_argument("--slug"); cr.add_argument("--description", default=""); cr.add_argument("--license", default="MIT")
+    cr.add_argument("--model", help="prompt plugins: suggested model")
+    cr.add_argument("--cpus", type=float, default=1); cr.add_argument("--memory-mb", type=int, default=512)
+    up = ps.add_parser("update", help="publish a new version from a file")
+    up.add_argument("slug"); up.add_argument("--file", required=True); up.add_argument("--changelog")
+    for name in ("publish", "unpublish", "install", "uninstall", "archive"):
+        ps.add_parser(name).add_argument("slug")
+    fk = ps.add_parser("fork", help="copy a plugin into your own private plugin")
+    fk.add_argument("slug"); fk.add_argument("--new-slug"); fk.add_argument("--name")
+    rn = ps.add_parser("run", help="run a plugin as a job")
+    rn.add_argument("slug")
+    g = rn.add_mutually_exclusive_group()
+    g.add_argument("--input", help="input as text"); g.add_argument("--input-json", help="input as JSON")
+    g.add_argument("--input-file", help="read the input text from a file")
+    rn.add_argument("--community", action="store_true",
+                    help="allow volunteer PCs to run it (they can see the input); default: trusted PCs only")
+    rn.add_argument("--model", help="prompt plugins: override the suggested model")
+    rn.add_argument("--wait", action="store_true", help="follow the job and print its result")
+    ps.add_parser("review-queue", help="admins: versions waiting for review")
+    rv = ps.add_parser("review", help="admins: approve or reject a version")
+    rv.add_argument("slug"); rv.add_argument("version", type=int); rv.add_argument("decision", choices=["approve", "reject"])
+    rv.add_argument("--note")
+
+
+def _plugin_line(p: dict) -> str:
+    flags = [p["visibility"]] + (["mine"] if p.get("mine") else []) + (["installed"] if p.get("installed") else []) \
+        + (["archived"] if p.get("archived") else [])
+    rev = f" review={p['review']}" if p.get("review") and p["review"] != "none" else ""
+    return (f"{p['slug']:<24} {p['kind']:<7} v{p.get('latest_version') or p.get('approved_version')}{rev}  "
+            f"[{', '.join(flags)}]  by {p['owner']} · {p['runs']} runs · {p['installs']} installs  {p['name']}")
+
+
+def _follow(http, call, job: dict) -> None:
+    """Wait for a job: stream chat text as it is written, or poll a batch job, then print the result."""
+    if job["type"] == "chat":
+        event = None
+        with http.stream("GET", f"/jobs/{job['id']}/stream", timeout=None) as r:
+            for line in r.iter_lines():
+                if line.startswith("event: "):
+                    event = line[7:]
+                elif line.startswith("data: "):
+                    data = json.loads(line[6:])
+                    if event == "delta":
+                        print(data["text"], end="", flush=True)
+                    elif event == "done":
+                        job = data
+                        break
+        print()
+    else:
+        import time
+        while job["state"] in ("queued", "leased"):
+            time.sleep(1)
+            job = call("GET", f"/jobs/{job['id']}")
+        if job["state"] == "succeeded":
+            res = {k: v for k, v in (job.get("result") or {}).items()
+                   if k not in ("normalized_seconds", "wall_seconds", "cpu_score")}
+            _print(res)
+    if job["state"] != "succeeded":
+        sys.exit(f"job {job['id']} {job['state']}: {job.get('error')}")
+    print(f"[job {job['id']}, worker {job['worker_id']}]", file=sys.stderr)
+
+
+def _plugins(a, http, call) -> None:
+    from pathlib import Path
+    if a.pcmd == "list":
+        params = {"q": a.query, "mine": a.mine, "installed": a.installed, **({"kind": a.kind} if a.kind else {})}
+        rows = call("GET", "/plugins", params=params)
+        for p in rows:
+            print(_plugin_line(p))
+        if not rows:
+            print("no plugins found")
+    elif a.pcmd == "show":
+        p = call("GET", f"/plugins/{a.slug}")
+        v = p["version"]
+        print(_plugin_line(p))
+        if p["description"]:
+            print(f"  {p['description']}")
+        print(f"  version {v['version']} · review {v['review']} · sha256 {v['sha256'][:16]}… · settings {v['settings']}"
+              + (f" · forked from {p['forked_from']}" if p.get("forked_from") else ""))
+        print("  ---- " + ("prompt" if p["kind"] == "prompt" else "script") + " ----")
+        print("\n".join("  " + line for line in v["body"].splitlines()))
+    elif a.pcmd == "create":
+        settings = {"model": a.model} if a.kind == "prompt" else {"cpus": a.cpus, "memory_mb": a.memory_mb}
+        p = call("POST", "/plugins", json={
+            "name": a.name, "kind": a.kind, "body": Path(a.file).read_text(encoding="utf-8"),
+            "visibility": "public" if a.public else "private", "description": a.description, "license": a.license,
+            "settings": settings, **({"slug": a.slug} if a.slug else {})})
+        print(_plugin_line(p))
+        if p.get("review") == "pending":
+            print("  public plugins are reviewed before others can see them: waiting for an admin")
+    elif a.pcmd == "update":
+        p = call("POST", f"/plugins/{a.slug}/versions",
+                 json={"body": Path(a.file).read_text(encoding="utf-8"), "changelog": a.changelog})
+        print(_plugin_line(p))
+    elif a.pcmd in ("publish", "unpublish"):
+        p = call("PATCH", f"/plugins/{a.slug}", json={"visibility": "public" if a.pcmd == "publish" else "private"})
+        print(_plugin_line(p))
+    elif a.pcmd in ("install", "uninstall"):
+        p = call("POST" if a.pcmd == "install" else "DELETE", f"/plugins/{a.slug}/install")
+        print(_plugin_line(p))
+    elif a.pcmd == "archive":
+        _print(call("DELETE", f"/plugins/{a.slug}"))
+    elif a.pcmd == "fork":
+        body = {k: v for k, v in (("slug", a.new_slug), ("name", a.name)) if v}
+        print(_plugin_line(call("POST", f"/plugins/{a.slug}/fork", json=body)))
+    elif a.pcmd == "run":
+        if a.input_json is not None:
+            try:
+                inp = json.loads(a.input_json)
+            except json.JSONDecodeError as e:
+                sys.exit(f"--input-json is not valid JSON ({e}). Tip: put the JSON in a file and use --input-file, "
+                         "or use --input for plain text.")
+        else:
+            inp = Path(a.input_file).read_text(encoding="utf-8") if a.input_file else a.input
+        job = call("POST", f"/plugins/{a.slug}/run", json={
+            "input": inp, "compute": "community" if a.community else "private", "model": a.model})
+        print(f"job {job['id']} queued ({job['name']}, {'community' if a.community else 'trusted PCs only'})",
+              file=sys.stderr)
+        if a.wait:
+            _follow(http, call, job)
+    elif a.pcmd == "review-queue":
+        rows = call("GET", "/plugins/review/queue")
+        for v in rows:
+            print(f"{v['slug']} v{v['version']} ({v['kind']}) by {v['owner']} · sha256 {v['sha256'][:16]}… · "
+                  f"{v['changelog'] or ''}")
+        if not rows:
+            print("nothing waiting for review")
+    elif a.pcmd == "review":
+        p = call("POST", f"/plugins/{a.slug}/versions/{a.version}/review", json={"decision": a.decision, "note": a.note})
+        print(_plugin_line(p))
+
+
+def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> None:
+    """`client` lets tests drive the CLI against an in-process coordinator."""
     p = argparse.ArgumentParser(prog="shanidar")
     p.add_argument("--url", default=config.SHANIDAR_URL)
     p.add_argument("--key")
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("chat", help="chat with any model: local/<m> (your PC), community/<m>, <provider>/<m>")
     c.add_argument("prompt"); c.add_argument("--model")
+    c.add_argument("--fallback", help="comma-separated models to try if --model can't serve (opt-in)")
+    c.add_argument("--allow-less-private", action="store_true",
+                   help="let the fallback leave your PC / go to a provider (otherwise refused)")
+    fb = sub.add_parser("fallback", help="saved fallback rules: if MODEL can't serve, try these instead")
+    fbs = fb.add_subparsers(dest="fcmd", required=True)
+    fbs.add_parser("list")
+    fset = fbs.add_parser("set"); fset.add_argument("model"); fset.add_argument("fallback", nargs="+")
+    fset.add_argument("--allow-less-private", action="store_true"); fset.add_argument("--wait", type=float)
+    fclr = fbs.add_parser("clear"); fclr.add_argument("model")
+    pu = sub.add_parser("pull", help="download an Ollama model onto your own PC(s)")
+    pu.add_argument("model"); pu.add_argument("--worker", type=int, action="append", help="worker id (repeatable)")
+    pu.add_argument("--wait", action="store_true", help="show progress until done")
+    sub.add_parser("pulls", help="your recent model downloads")
     sub.add_parser("models", help="every model you can use right now")
     cn = sub.add_parser("connect", help="add your own API key for a provider (openai, anthropic, google, ...)")
     cn.add_argument("provider"); cn.add_argument("--base-url", help="only for provider 'custom'")
     sub.add_parser("connections")
     dc = sub.add_parser("disconnect"); dc.add_argument("provider")
     sub.add_parser("usage", help="your recent gateway requests")
+    sw = sub.add_parser("sweep", help="split a training experiment into pieces run across all PCs")
+    sw.add_argument("name"); sw.add_argument("--lr", default="0.01,0.02,0.05", help="comma-separated values")
+    sw.add_argument("--hidden", default="32,64"); sw.add_argument("--epochs", type=int, default=6)
+    sw.add_argument("--epoch-seconds", type=float, default=0); sw.add_argument("--cpus", type=float, default=2)
+    sub.add_parser("groups")
+    gp = sub.add_parser("group"); gp.add_argument("id", type=int)
+    cc = sub.add_parser("cancel", help="cancel a job, or a whole split job with all its pieces")
+    cc.add_argument("id", type=int)
     e = sub.add_parser("submit-echo"); e.add_argument("message"); e.add_argument("--sleep", type=float, default=0)
     sub.add_parser("jobs")
     j = sub.add_parser("job"); j.add_argument("id", type=int)
@@ -63,7 +230,13 @@ def main() -> None:
     tr.add_argument("--private", action="store_true")
     w = sub.add_parser("worker"); w.add_argument("action", choices=["pause", "resume", "status"])
     w.add_argument("--home", help="worker home dir, if not the default")
-    a = p.parse_args()
+    co = sub.add_parser("code", help="terminal coding assistant in the current folder (tools run on this PC)")
+    co.add_argument("--model", help="default local/qwen2.5-coder:7b (or $SHANIDAR_CODE_MODEL): stays on your PC")
+    co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
+    co.add_argument("--yes-reads", action="store_true",
+                    help="with a non-local model, share file reads without asking each time")
+    _add_plugin_commands(sub)
+    a = p.parse_args(argv)
 
     if a.cmd == "worker":  # local only: the owner controls their own machine
         from shanidar.worker.agent import paused_flag
@@ -76,24 +249,42 @@ def main() -> None:
         print("paused" if flag.exists() else "active")
         return
 
-    http = httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)
+    if a.cmd == "code":
+        from shanidar.cli import code
+        code.run(client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"},
+                                        timeout=httpx.Timeout(600, connect=10)),
+                 a.model, a.prompt, a.yes_reads)
+        return
+
+    http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)
 
     def call(method, path, **kw):
         r = http.request(method, path, **kw)
         if r.status_code >= 400:
-            sys.exit(f"{r.status_code}: {r.text}")
+            try:
+                detail = r.json().get("detail", r.text)
+            except Exception:
+                detail = r.text
+            sys.exit(f"{r.status_code}: {detail}")
         return r.json()
 
-    if a.cmd == "chat":
+    if a.cmd == "plugins":
+        _plugins(a, http, call)
+    elif a.cmd == "chat":
         # Every model goes through the OpenAI-compatible gateway: local/…, community/…, or <provider>/…
         body = {"model": a.model or config.DEFAULT_CHAT_MODEL, "stream": True,
                 "messages": [{"role": "user", "content": a.prompt}]}
+        if a.fallback:
+            body.update(fallback=[m.strip() for m in a.fallback.split(",") if m.strip()],
+                        fallback_allow_less_private=a.allow_less_private)
         info, usage = None, None
         with http.stream("POST", "/v1/chat/completions", json=body, timeout=None) as r:
             if r.status_code >= 400:
                 r.read()
                 sys.exit(f"{r.status_code}: {r.json().get('error', {}).get('message', r.text)}")
             route = r.headers.get("X-Shanidar-Route", "")
+            if r.headers.get("X-Shanidar-Fallback"):
+                print(f"[fallback — skipped {r.headers['X-Shanidar-Fallback']}]", file=sys.stderr)
             for line in r.iter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -110,7 +301,81 @@ def main() -> None:
         print()
         where = f"{info['route']}, worker {info['worker_id']}" if info else route
         tokens = f", {usage['completion_tokens']} tokens" if usage else ""
-        print(f"[{body['model']} via {where}{tokens}]", file=sys.stderr)
+        asked = f"asked {body['model']}, answered by fallback" if r.headers.get("X-Shanidar-Fallback") else body["model"]
+        print(f"[{asked} via {where}{tokens}]", file=sys.stderr)
+    elif a.cmd == "pull":
+        res = call("POST", "/models/pull", json={"model": a.model, "worker_ids": a.worker})
+        for p in res["pulls"]:
+            print(f"{p['worker']} (worker {p['worker_id']}): {p['status']}" + (f", job {p['job_id']}" if p["job_id"] else ""))
+        if a.wait:
+            import time
+            pending = {p["job_id"]: p["worker"] for p in res["pulls"] if p["job_id"]}
+            while pending:
+                time.sleep(1)
+                for job_id, worker in list(pending.items()):
+                    j = call("GET", f"/jobs/{job_id}")
+                    pr = j.get("progress") or {}
+                    pct = f"{pr['percent']:5.1f}%" if pr.get("percent") is not None else "   …  "
+                    size = f" of {pr['total'] / 2**30:.2f} GB" if pr.get("total") else ""
+                    print(f"\r{worker}: {pct}{size}  {pr.get('status', j['state'])[:40]:<40}", end="", flush=True)
+                    if j["state"] in ("succeeded", "failed", "cancelled"):
+                        print(f"\r{worker}: {j['state']}" + (f" — {j['error']}" if j.get("error") else "") + " " * 40)
+                        del pending[job_id]
+    elif a.cmd == "pulls":
+        for p in call("GET", "/models/pulls"):
+            pr = p.get("progress") or {}
+            pct = f" {pr['percent']}%" if pr.get("percent") is not None and p["state"] == "leased" else ""
+            print(f"job {p['job_id']:>4} {p['state']:<10} {p['model']:<28} on {p['worker']}{pct}"
+                  + (f"  ({p['error']})" if p.get("error") else ""))
+    elif a.cmd == "fallback":
+        if a.fcmd == "list":
+            rules = call("GET", "/routing/fallbacks")
+            for f in rules:
+                line = f"{f['model']} -> {' -> '.join(f['fallback'])}"
+                if f["allow_less_private"]:
+                    line += "  (may leave your PC / use providers)"
+                if f["wait_s"]:
+                    line += f"  wait {f['wait_s']}s"
+                print(line)
+            if not rules:
+                print("no fallback rules (requests only use the model you ask for)")
+        elif a.fcmd == "set":
+            _print(call("PUT", "/routing/fallbacks", json={"model": a.model, "fallback": a.fallback,
+                                                           "allow_less_private": a.allow_less_private,
+                                                           "wait_s": a.wait}))
+        else:
+            _print(call("DELETE", f"/routing/fallbacks/{a.model}"))
+    elif a.cmd == "sweep":
+        def nums(s):
+            return [float(x) if "." in x else int(x) for x in s.split(",") if x]
+        g = call("POST", "/groups", json={
+            "name": a.name, "reduce": "best_max:final_test_acc",
+            "base": {"image": "shanidar/py-numpy:1", "cpus": a.cpus, "memory_mb": 512,
+                     "command": ["python", "/app/train.py", "--epochs", str(a.epochs),
+                                 "--epoch-seconds", str(a.epoch_seconds)]},
+            "grid": {"--lr": nums(a.lr), "--hidden": nums(a.hidden)}})
+        print(f"group {g['id']} '{a.name}': {g['spec']['pieces']} pieces queued — watch with: shanidar group {g['id']}")
+    elif a.cmd == "groups":
+        for g in call("GET", "/groups"):
+            p = g["progress"]
+            print(f"{g['id']:>4} {g['state']:<10} {p['succeeded']}/{p['total']} done, {p['leased']} running, "
+                  f"{p['queued']} queued, {p['backups']} backups  {g['name']}")
+    elif a.cmd == "group":
+        g = call("GET", f"/groups/{a.id}")
+        p = g["progress"]
+        print(f"group {g['id']} '{g['name']}' {g['state']}: {p['succeeded']}/{p['total']} done, "
+              f"{p['leased']} running, {p['queued']} queued, {p['backups']} backups")
+        for c in g["children"]:
+            res = c["result"] or {}
+            acc = f" acc={res['final_test_acc']}" if "final_test_acc" in res else ""
+            print(f"  job {c['id']:>4} {c['state']:<10} worker={c['worker_id']} {c['params']}{acc}"
+                  + (f"  (backup of {c['speculative_of']})" if c["speculative_of"] else ""))
+        if g["result"] and g["result"].get("best"):
+            b = g["result"]["best"]
+            print(f"best: {b['field']}={b['value']} with {b['params']} (job {b['job_id']}); "
+                  f"workers used: {g['result']['workers']}")
+    elif a.cmd == "cancel":
+        _print(call("POST", f"/jobs/{a.id}/cancel"))
     elif a.cmd == "models":
         for m in call("GET", "/v1/models")["data"]:
             print(m["id"])
