@@ -4,6 +4,8 @@ Open product/economics questions the code can't settle on its own. Each entry li
 
 ## 1. Credit for partial work when a job moves between PCs
 
+**Decided 2026-12-09: no partial credit (option A kept).** User: "no need for credit, they have to be able to use it for free." Today's rule stays; the options below are kept for reference.
+
 **Situation.** A long job (e.g. training) checkpoints as it goes. If the PC running it drops out, is paused by its owner, or is overtaken by a backup copy, another PC resumes from the last checkpoint and finishes. Example from the live demo: the Linux worker trained epochs 1–3, was frozen, and a backup on another PC finished epochs 4–8.
 
 **Today (prototype):** only the PC that *finishes* is paid, and it is paid for the work **it** measured (wall time × CPU limit × its speed score) — so in the example the finisher is paid for epochs 4–8 only, and epochs 1–3 are paid to nobody. Simple and fraud-resistant, but unfair to the first PC, and it discourages people from offering machines that may be interrupted.
@@ -31,5 +33,7 @@ Open product/economics questions the code can't settle on its own. Each entry li
 **Suggestion:** Option B, paid only when the job finally succeeds, with volunteer segments held until verified. It needs a `checkpoint segments` record per job and a change in the ledger reward step; nothing else in the scheduler changes.
 
 ## 2. Free daily limit for community embeddings
+
+**Decided 2026-12-09: embeddings free, no limit.** Default `SHANIDAR_FREE_EMBEDS` is now 0 (= no limit; `GET /me` shows `limit: null`); setting a number re-enables a daily request limit later. The text below is the earlier situation.
 
 **Today:** configurable with `SHANIDAR_FREE_EMBEDS`, default **500 community embedding requests per 24 h** (admin exempt; your own PC and your own provider keys are free and not counted), separate from the 50 chats/day limit. The number is a placeholder: embeddings are far cheaper to compute than chat, but one request can carry up to 256 texts. Options: count requests (today), count texts, or count tokens. Pick the unit and the number.

@@ -24,7 +24,8 @@ TRUST_AFTER_PASSES = int(os.environ.get("SHANIDAR_TRUST_AFTER", "5"))
 FREE_CHATS_PER_DAY = int(os.environ.get("SHANIDAR_FREE_CHATS", "50"))
 # Free tier: community embedding requests per user per rolling 24 h (admin exempt; local/ and own-key provider
 # requests are free). Placeholder default until the user decides; change with the env var.
-FREE_EMBEDS_PER_DAY = int(os.environ.get("SHANIDAR_FREE_EMBEDS", "500"))
+# Community embeddings are free (user decision 2026-12-09). Set a number to add a daily limit later; 0/unset = none.
+FREE_EMBEDS_PER_DAY = int(os.environ.get("SHANIDAR_FREE_EMBEDS", "0") or 0)
 # Anyone who can reach the coordinator (i.e. your tailnet) may create an account.
 OPEN_SIGNUP = os.environ.get("SHANIDAR_OPEN_SIGNUP", "1") == "1"
 

@@ -155,7 +155,8 @@ def community_embeds_today(conn, user_id: int) -> int:
 
 
 def check_free_embed_quota(conn, user: dict) -> None:
-    if not user["is_admin"] and community_embeds_today(conn, user["id"]) >= config.FREE_EMBEDS_PER_DAY:
+    if (config.FREE_EMBEDS_PER_DAY > 0 and not user["is_admin"]
+            and community_embeds_today(conn, user["id"]) >= config.FREE_EMBEDS_PER_DAY):
         raise HTTPException(429, f"free tier limit reached ({config.FREE_EMBEDS_PER_DAY} community embedding requests "
                                  "per 24 h); local models and your own provider keys are not limited")
 

@@ -479,7 +479,6 @@ dialog.wide { width: min(760px, calc(100vw - 32px)); }
 .view > .panel { container-type: inline-size; }
 td.what { min-width: 10rem; }
 @container (max-width: 900px) { .hide-md { display: none; } }
-@container (max-width: 400px) { th, td { padding-inline: 7px; } }
 
 /* ===== detail panels: lay out by the panel's own width, not the window's ===== */
 .labs > .panel:last-child { container-type: inline-size; }
@@ -547,6 +546,8 @@ td.what { min-width: 10rem; }
   .head h1 { font-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/* narrowest panels (phones): last, so it wins over the wider table rules */
+@container (max-width: 400px) { .panel th, .panel td { padding-inline: 6px; } .panel th:first-child, .panel td:first-child { padding-inline-start: 12px; } td.what { min-width: 8.5rem; } }
 </style>
 </head>
 <body>
@@ -1459,8 +1460,8 @@ async function renderJobs() {
   jobs = jobs.filter({ all: () => true, chat: j => j.type === 'chat', exp: j => isExp(j) || j.type === 'group', failed: j => j.state === 'failed' }[jobFilter]);
   $('#job-count').textContent = jobs.length + (jobs.length === 1 ? ' job' : ' jobs');
   const what = j => j.type === 'group' ? `<span class="strong">${esc(j.name || 'Sweep')}</span> <span class="faint">sweep</span>` : j.name?.startsWith('plugin:') ? `<span class="strong">${esc(j.name.slice(7).split('@')[0])}</span> <span class="faint">plugin ${esc(j.name.split('@')[1] || '')}</span>` : j.type === 'chat' ? `<span class="strong">Chat</span> <span class="faint">${esc(j.spec?.model || j.requirements?.model || '')}</span>` : isExp(j) ? `<span class="strong">${esc(expName(j))}</span> <span class="faint">experiment</span>` : `<span class="strong">${esc(j.name || sentence(j.type).slice(0, -1))}</span>`;
-  $('#job-table').innerHTML = jobs.length ? `<thead><tr><th class="r">#</th><th>What</th><th>Status</th><th class="hide-sm">Computer</th><th class="r hide-sm hide-md">Tries</th><th class="hide-sm hide-md">Runs on</th><th class="hide-sm hide-md">Check</th><th class="r">Started</th></tr></thead><tbody>` +
-    jobs.map(j => `<tr><td class="r faint num">${j.id}</td><td class="what">${what(j)}${j.error && j.state !== 'cancelled' ? `<div class="err" style="font-size:var(--t-xs);margin-top:2px">${esc(sentence(j.error))}</div>` : ''}</td><td>${status(j.state)}</td><td class="hide-sm">${j.worker_id ? 'Computer ' + j.worker_id : '<span class="faint">–</span>'}</td><td class="r num hide-sm hide-md">${j.type === 'group' ? '<span class="faint">–</span>' : `${j.attempts}/${j.max_attempts}`}</td><td class="hide-sm hide-md">${j.classification === 'private' ? 'Trusted only' : 'Any computer'}</td><td class="hide-sm hide-md faint">${j.verifies_job_id ? 'Checks #' + j.verifies_job_id : esc(j.verification ?? '')}</td><td class="r faint" style="white-space:nowrap">${ago(j.created_at)}</td></tr>`).join('') + '</tbody>'
+  $('#job-table').innerHTML = jobs.length ? `<thead><tr><th class="r hide-xs">#</th><th>What</th><th>Status</th><th class="hide-sm">Computer</th><th class="r hide-sm hide-md">Tries</th><th class="hide-sm hide-md">Runs on</th><th class="hide-sm hide-md">Check</th><th class="r">Started</th></tr></thead><tbody>` +
+    jobs.map(j => `<tr><td class="r faint num hide-xs">${j.id}</td><td class="what">${what(j)}${j.error && j.state !== 'cancelled' ? `<div class="err" style="font-size:var(--t-xs);margin-top:2px">${esc(sentence(j.error))}</div>` : ''}</td><td>${status(j.state)}</td><td class="hide-sm">${j.worker_id ? 'Computer ' + j.worker_id : '<span class="faint">–</span>'}</td><td class="r num hide-sm hide-md">${j.type === 'group' ? '<span class="faint">–</span>' : `${j.attempts}/${j.max_attempts}`}</td><td class="hide-sm hide-md">${j.classification === 'private' ? 'Trusted only' : 'Any computer'}</td><td class="hide-sm hide-md faint">${j.verifies_job_id ? 'Checks #' + j.verifies_job_id : esc(j.verification ?? '')}</td><td class="r faint" style="white-space:nowrap">${ago(j.created_at)}</td></tr>`).join('') + '</tbody>'
     : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>Nothing here</h3><p>${jobFilter === 'all' ? 'Start a chat or an experiment and it will show up here.' : 'No jobs match this filter.'}</p></div></td></tr></tbody>`;
 }
 

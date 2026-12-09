@@ -121,7 +121,15 @@ def test_worker_embed_calls_ollama(monkeypatch):
     assert res["embeddings"] == VECS and res["dimensions"] == 3
 
 
-# ---------- free daily limit for community embeddings ----------
+# ---------- community embeddings: free by default, an optional daily limit can be set ----------
+def test_community_embeds_are_unlimited_by_default(env):
+    from shanidar import config
+    c, admin = env
+    assert config.FREE_EMBEDS_PER_DAY == 0 or "SHANIDAR_FREE_EMBEDS" in __import__("os").environ
+    user = {"Authorization": f"Bearer {c.post('/users', json={'name': 'gil'}, headers=admin).json()['api_key']}"}
+    assert c.get("/me", headers=user).json()["free_embeds"]["limit"] is None
+
+
 def test_community_embed_quota_local_and_providers_free(env, monkeypatch):
     from shanidar import config
     c, admin = env

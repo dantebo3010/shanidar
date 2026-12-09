@@ -237,7 +237,8 @@ def _routes(app: FastAPI) -> None:
                 "free_chats": {"used_24h": _chats_today(conn, user["id"]),
                                "limit": None if user["is_admin"] else config.FREE_CHATS_PER_DAY},
                 "free_embeds": {"used_24h": gateway.community_embeds_today(conn, user["id"]),
-                                "limit": None if user["is_admin"] else config.FREE_EMBEDS_PER_DAY},
+                                "limit": None if user["is_admin"] or config.FREE_EMBEDS_PER_DAY <= 0
+                                else config.FREE_EMBEDS_PER_DAY},
                 "storage": _storage(request.app.state, user["id"])}
 
     # ----- jobs -----
