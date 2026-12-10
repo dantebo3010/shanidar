@@ -1,0 +1,60 @@
+name: Bug report
+description: Something doesn't work the way the docs say it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Security problems go to [SECURITY.md](../blob/HEAD/SECURITY.md), not here.**
+        Please remove API keys, machine names, IP addresses and personal data from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the coordinator with scripts\start.ps1
+        2. Open Labs and start a sweep with ...
+        3. See error ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options:
+        - Chat / model gateway
+        - Labs (experiments, sweeps)
+        - Agents
+        - Files
+        - Plugins
+        - Workers / sharing a PC
+        - Credits
+        - Web UI layout
+        - CLI (shanidar / shanidar code)
+        - Docs
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit
+      description: Output of `git rev-parse --short HEAD`.
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS of the coordinator and the worker(s), GPU if relevant, Ollama and Docker versions, browser for UI bugs.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Relevant lines from data/logs/ (coordinator.log, *.err.log) or a screenshot. Remove secrets first.
+      render: text

@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest an improvement or a new capability.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Small, specific proposals move fastest. For big changes (new job types, how credits or trust work,
+        new dependencies) please agree the approach here before writing a lot of code.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: Who runs into this, and what is hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you'd like to happen
+      description: Describe the behaviour you want. Mock-ups or example API calls are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Privacy and trust
+      description: Would this move user data to other computers, or change what volunteers can see? Say how.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to work on this myself.
