@@ -2,7 +2,7 @@
 # and (if Tailscale is signed in) publish the coordinator to your tailnet.
 #   powershell -ExecutionPolicy Bypass -File scripts\start.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\stop.ps1
-param([switch]$NoCpuWorker, [switch]$NoTailscale)
+param([switch]$NoCpuWorker, [switch]$NoTailscale, [switch]$NoDocker)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
@@ -15,7 +15,10 @@ if (-not (Test-Path $py)) { Write-Host 'Installing dependencies (uv sync)...'; u
 if (Test-Path $pidFile) { & (Join-Path $PSScriptRoot 'stop.ps1') }
 
 # Docker is needed for batch jobs; Ollama for chat. Start them if they're installed but not running.
-if (-not (docker version --format '{{.Server.Version}}' 2>$null)) {
+# (-NoDocker: skip it when RAM is tight; Docker Desktop itself takes ~2 GB and only batch jobs need it.)
+$dockerUp = $false
+try { $dockerUp = [bool](& docker version --format '{{.Server.Version}}' 2>$null) } catch { }  # not running: error text, not a crash
+if (-not $dockerUp -and -not $NoDocker) {
     $dd = 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
     if (Test-Path $dd) { Write-Host 'Starting Docker Desktop...'; Start-Process $dd }
 }

@@ -189,6 +189,7 @@ def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path) -> list[str]:
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--pids-limit", "256",
         "--cpus", str(spec.get("cpus", 2)),
+        "--cpu-shares", "256",  # 1/4 of the default weight: the owner's own programs win when they compete
         "--memory", f"{int(spec.get('memory_mb', 1024))}m",
         "--user", container_user(),
         "-v", f"{ckpt}:/ckpt", "-v", f"{out}:/out",

@@ -1,0 +1,92 @@
+"""`shanidar worker status|pause|resume|leave`: the PC owner's controls. Everything here is local to the
+owner's PC; only `leave` talks to the coordinator (to deregister)."""
+import json
+import shutil
+from pathlib import Path
+
+import httpx
+
+from shanidar.worker import idle
+from shanidar.worker.agent import HOME, paused_flag
+from shanidar.worker.limits import FILE_NAME, load, within_hours
+
+
+def _settings(home: Path) -> dict:
+    p = home / "worker.json"
+    try:
+        return json.loads(p.read_text()) if p.exists() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def status(home: Path = HOME) -> str:
+    cfg = _settings(home)
+    lim, problems = load(home)
+    lines = []
+    if not cfg.get("token"):
+        lines.append(f"This PC is not registered (no settings in {home}).")
+    else:
+        lines.append(f"Worker {cfg.get('worker_id')} '{cfg.get('user', '')}' -> {cfg.get('url')}"
+                     f"  ({'trusted' if cfg.get('trusted') else 'volunteer, untrusted'})")
+    reasons = []
+    if paused_flag(home).exists():
+        reasons.append("paused by you (shanidar worker resume to continue)")
+    if not within_hours(lim.hours):
+        reasons.append(f"outside your hours {lim.hours}")
+    lines.append("State: " + ("not taking new work: " + "; ".join(reasons) if reasons else "active (taking work)"))
+    try:
+        low = idle.low_memory(**({"min_ram_mb": lim.min_free_ram_mb} if lim.min_free_ram_mb is not None else {}))
+        lines.append(f"Memory: {idle.free_ram_mb()} MB free" + (f" - {low}; other people's AI jobs are not started"
+                                                                if low else ""))
+    except Exception:
+        pass
+    shown = {k: v for k, v in lim.__dict__.items() if v is not None}
+    lines.append(f"Your limits ({home / FILE_NAME}): " + (json.dumps(shown) if (home / FILE_NAME).exists()
+                                                           else "none set (whole PC available to jobs)"))
+    lines += [f"  ! {p}" for p in problems]
+    if (home / "account.key").exists():
+        lines.append(f"Your API key: {home / 'account.key'}")
+    return "\n".join(lines)
+
+
+def pause(home: Path = HOME) -> str:
+    paused_flag(home).parent.mkdir(parents=True, exist_ok=True)
+    paused_flag(home).touch()
+    return ("paused: no new work is taken. A running batch job saves a checkpoint and goes back to the queue; "
+            "a chat answer in progress finishes.")
+
+
+def resume(home: Path = HOME) -> str:
+    paused_flag(home).unlink(missing_ok=True)
+    return "resumed: taking work again" + ("" if within_hours(load(home)[0].hours) else
+                                           " (but it is outside your hours right now)")
+
+
+def leave(home: Path = HOME, yes: bool = False, force: bool = False, http: httpx.Client | None = None,
+          ask=input) -> str:
+    """Deregister this PC and delete its local state (settings, job folders, saved key). The account (and
+    any credit) stays on the coordinator; the PC can join again later with a new code."""
+    cfg = _settings(home)
+    if not home.exists():
+        return f"nothing to do: {home} does not exist"
+    if not yes:
+        answer = ask(f"Remove this PC from {cfg.get('url', 'the coordinator')} and delete {home}? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            return "cancelled"
+    paused_flag(home).touch()  # a running worker stops taking work right away
+    if cfg.get("token"):
+        client = http or httpx.Client(base_url=cfg["url"], timeout=15)
+        try:
+            r = client.post("/worker/leave", headers={"Authorization": f"Bearer {cfg['token']}"})
+            if r.status_code not in (200, 401):   # 401: already removed on the coordinator
+                r.raise_for_status()
+        except httpx.HTTPError as e:
+            if not force:
+                return (f"could not reach the coordinator ({e}); nothing was deleted. Try again later, or use "
+                        "--force to delete the local files anyway (the coordinator will then see this PC go offline)")
+    shutil.rmtree(home, ignore_errors=True)
+    left = [str(p) for p in home.rglob("*")] if home.exists() else []
+    msg = f"left: this PC is deregistered and {home} was deleted."
+    if left:
+        msg += f" Some files are in use and were kept ({len(left)}); stop the worker and delete {home} by hand."
+    return msg + " If the worker program is still running, it stops by itself within a minute."

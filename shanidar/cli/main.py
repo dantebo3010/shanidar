@@ -228,8 +228,11 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     tr.add_argument("--epochs", type=int, default=10); tr.add_argument("--epoch-seconds", type=float, default=0)
     tr.add_argument("--lr", type=float, default=0.02); tr.add_argument("--cpus", type=float, default=2)
     tr.add_argument("--private", action="store_true")
-    w = sub.add_parser("worker"); w.add_argument("action", choices=["pause", "resume", "status"])
+    w = sub.add_parser("worker", help="this PC's worker: status, pause, resume, leave (deregister + delete local data)")
+    w.add_argument("action", choices=["status", "pause", "resume", "leave"])
     w.add_argument("--home", help="worker home dir, if not the default")
+    w.add_argument("--yes", action="store_true", help="leave without asking for confirmation")
+    w.add_argument("--force", action="store_true", help="leave: delete local data even if the coordinator is unreachable")
     co = sub.add_parser("code", help="terminal coding assistant in the current folder (tools run on this PC)")
     co.add_argument("--model", help="default local/qwen2.5-coder:7b (or $SHANIDAR_CODE_MODEL): stays on your PC")
     co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
@@ -238,15 +241,15 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     _add_plugin_commands(sub)
     a = p.parse_args(argv)
 
-    if a.cmd == "worker":  # local only: the owner controls their own machine
-        from shanidar.worker.agent import paused_flag
+    if a.cmd == "worker":  # the owner controls their own machine; only `leave` contacts the coordinator
         from pathlib import Path
-        flag = paused_flag(Path(a.home)) if a.home else paused_flag()
-        if a.action == "pause":
-            flag.parent.mkdir(parents=True, exist_ok=True); flag.touch()
-        elif a.action == "resume":
-            flag.unlink(missing_ok=True)
-        print("paused" if flag.exists() else "active")
+        from shanidar.cli import worker_cmd
+        from shanidar.worker.agent import HOME
+        home = Path(a.home) if a.home else HOME
+        if a.action == "leave":
+            print(worker_cmd.leave(home, yes=a.yes, force=a.force, http=client))
+        else:
+            print({"status": worker_cmd.status, "pause": worker_cmd.pause, "resume": worker_cmd.resume}[a.action](home))
         return
 
     if a.cmd == "code":

@@ -8,6 +8,7 @@ Auto-pause: add --auto-pause to yield whenever the owner uses keyboard/mouse or 
 import argparse
 import json
 import os
+import platform
 import subprocess
 import threading
 import time
@@ -18,6 +19,7 @@ import httpx
 
 from shanidar import config
 from shanidar.worker import idle, probe
+from shanidar.worker.limits import Limits, LiveLimits, apply_to_caps, within_hours
 from shanidar.worker.runners import RUNNERS, JobError, Released, warm_up
 
 HOME = Path(os.environ.get("SHANIDAR_WORKER_HOME", Path.home() / ".shanidar" / "worker"))
@@ -25,6 +27,17 @@ CAPS_REFRESH_S = 60.0
 MODEL_JOB_TYPES = ("chat", "embed")   # same list as the coordinator's scheduler.MODEL_JOB_TYPES
 # well inside the lease TTL, so a slow coordinator leaves room for retries before the lease expires
 HEARTBEAT_TIMEOUT_S = max(2.0, config.LEASE_TTL_S / 3)
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write a secret (worker token, API key) readable by the owner only (0600 on Linux/macOS; on Windows
+    the file inherits the user profile's private permissions). Created with that mode, so it's never
+    briefly readable by others."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    if os.name != "nt":
+        os.chmod(path, 0o600)  # an existing file keeps its old mode with O_CREAT: tighten it too
 
 
 def paused_flag(home: Path = HOME) -> Path:
@@ -79,8 +92,9 @@ class JobContext:
 
 class Worker:
     def __init__(self, url: str, home: Path, name: str | None, api_key: str | None,
-                 use_gpu: bool | None, job_types: list[str] | None, auto_pause: bool):
+                 use_gpu: bool | None, job_types: list[str] | None, auto_pause: bool, join_code: str | None = None):
         self.url, self.home = url.rstrip("/"), home.resolve()  # docker bind mounts need absolute paths
+        self.live_limits = LiveLimits(self.home)   # the owner's limits.json (CPUs, RAM, GPU, hours)
         self.use_gpu, self.job_types, self.auto_pause = use_gpu, job_types, auto_pause
         self.http = httpx.Client(base_url=self.url, timeout=httpx.Timeout(70, connect=5))
         self.stop = threading.Event()
@@ -92,7 +106,7 @@ class Worker:
         self.latest_caps: dict | None = None   # last probe result; sent with the next heartbeat when new
         self.caps_unsent = False
         self._caps_lock = threading.Lock()
-        self.home.mkdir(parents=True, exist_ok=True)
+        self.home.mkdir(parents=True, exist_ok=True, mode=0o700)  # settings + secrets: owner only
         cfg_path = self.home / "worker.json"
         cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
         if cfg.get("url") != self.url:
@@ -109,15 +123,19 @@ class Worker:
             self.bench = probe.benchmark()
             print(f"cpu_score {self.bench['cpu_score']} (1.0 = reference laptop)")
         if not cfg.get("token"):
-            if not (name and api_key):
-                raise SystemExit("First run needs --name and --api-key (or SHANIDAR_API_KEY) to register.")
-            r = self.http.post("/workers/register", json={"name": name, "caps": self.caps()},
-                               headers={"Authorization": f"Bearer {api_key}"})
-            r.raise_for_status()
-            cfg = {"url": self.url, **r.json()}
-            print(f"registered as worker {cfg['worker_id']} (trusted={cfg['trusted']})")
+            if join_code:
+                cfg = self._join(join_code, name or platform.node() or "my-pc", api_key)
+            else:
+                if not (name and api_key):
+                    raise SystemExit("First run needs --join CODE (volunteers), or --name and --api-key "
+                                     "(or SHANIDAR_API_KEY) to register.")
+                r = self.http.post("/workers/register", json={"name": name, "caps": self.caps()},
+                                   headers={"Authorization": f"Bearer {api_key}"})
+                r.raise_for_status()
+                cfg = {"url": self.url, **r.json()}
+                print(f"registered as worker {cfg['worker_id']} (trusted={cfg['trusted']})")
         cfg.update(use_gpu=self.use_gpu, job_types=self.job_types, bench=self.bench)
-        cfg_path.write_text(json.dumps(cfg, indent=2))
+        write_private(cfg_path, json.dumps(cfg, indent=2))  # holds this PC's worker token
         self.id, self.token = cfg["worker_id"], cfg["token"]
         self.http.headers["Authorization"] = f"Bearer {self.token}"
         # Heartbeats get their own connection pool and a short timeout: a long lease poll or a checkpoint
@@ -125,12 +143,39 @@ class Worker:
         self.hb_http = httpx.Client(base_url=self.url, headers={"Authorization": f"Bearer {self.token}"},
                                     timeout=httpx.Timeout(HEARTBEAT_TIMEOUT_S, connect=3))
 
+    def _join(self, code: str, name: str, api_key: str | None) -> dict:
+        """Volunteer path: exchange a one-time join code for this PC's worker token. If no account was given,
+        the coordinator makes one; its API key is saved next to the worker settings (shown once)."""
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        r = self.http.post("/workers/join", json={"code": code, "name": name, "caps": self.caps()}, headers=headers)
+        if r.status_code == 403:
+            raise SystemExit(f"Could not join: {r.json().get('detail')}")
+        r.raise_for_status()
+        out = r.json()
+        print(f"joined as worker {out['worker_id']} ({name}), account '{out['user']}' (untrusted volunteer)")
+        if out.get("api_key"):
+            key_file = self.home / "account.key"
+            write_private(key_file, out["api_key"] + "\n")
+            print(f"your Shanidar API key is saved in {key_file} — keep it private")
+        return {"url": self.url, "worker_id": out["worker_id"], "token": out["token"], "trusted": False,
+                "user": out["user"]}
+
     def caps(self) -> dict:
-        return probe.capabilities(self.use_gpu, self.job_types, self.bench)
+        lim = self.live_limits.get()
+        return apply_to_caps(probe.capabilities(bool(self.use_gpu and lim.use_gpu), self.job_types, self.bench), lim)
+
+    def limits(self) -> Limits:
+        live = getattr(self, "live_limits", None)
+        return live.get() if live else Limits()
+
+    def outside_hours(self) -> str | None:
+        lim = self.limits()
+        return None if within_hours(lim.hours) else f"outside the owner's hours ({lim.hours})"
 
     @property
     def paused(self) -> bool:
-        return paused_flag(self.home).exists() or self.auto_reason is not None
+        return (paused_flag(self.home).exists() or self.auto_reason is not None
+                or self.outside_hours() is not None)
 
     def watch_owner(self) -> None:
         while not self.stop.is_set():
@@ -143,7 +188,8 @@ class Worker:
     def check_memory(self) -> str | None:
         """Re-measure free memory; remembers (and prints changes of) the low-memory reason."""
         try:
-            reason = idle.low_memory()
+            m = self.limits().min_free_ram_mb   # the owner's own threshold, if set in limits.json
+            reason = idle.low_memory(**({"min_ram_mb": m} if m is not None else {}))
         except Exception as e:  # never let a probe failure stop the worker
             print(f"[memory] {e}")
             reason = None
@@ -163,7 +209,10 @@ class Worker:
         Runs on its OWN thread: those probes can take many seconds when Ollama is busy generating or Docker
         is slow under memory pressure, and they must never delay a heartbeat."""
         last = time.monotonic() if self.latest_caps is not None else -1e9
+        seen_limits = self.limits()
         while not self.stop.is_set():
+            if self.limits() != seen_limits:   # the owner edited limits.json: advertise the change now
+                seen_limits, self.caps_dirty = self.limits(), True
             if self.caps_dirty or time.monotonic() - last > CAPS_REFRESH_S:
                 self.caps_dirty = False
                 try:
@@ -256,6 +305,10 @@ class Worker:
         r = self.http.post("/worker/lease", params={"wait": config.LONG_POLL_S, "low_memory": low})
         if r.status_code == 204:
             return
+        if r.status_code == 401:  # this PC left (shanidar worker leave) or was removed: stop for good
+            print("this PC is no longer registered with the coordinator (it left or was removed); stopping")
+            self.stop.set()
+            return
         r.raise_for_status()
         job = r.json()
         # Memory can drop during the long poll: re-check before starting a STRANGER's model job and hand it
@@ -268,6 +321,7 @@ class Worker:
         self.run_job(job)
 
     def run(self) -> None:
+        lower_priority()
         self.cleanup_orphans()
         self.check_memory()
         threading.Thread(target=self.memory_loop, daemon=True).start()
@@ -295,6 +349,21 @@ class Worker:
                 time.sleep(3)
 
 
+def lower_priority() -> str | None:
+    """Run this worker (and the processes it starts) below normal priority, so the owner's own programs
+    always come first for the CPU. Returns what was set, or None if the OS refused."""
+    try:
+        import psutil
+        p = psutil.Process()
+        if os.name == "nt":
+            p.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+            return "below normal"
+        p.nice(max(p.nice(), 10))
+        return "nice 10"
+    except Exception:
+        return None
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="shanidar worker agent")
     p.add_argument("--url", default=config.SHANIDAR_URL)
@@ -304,9 +373,14 @@ def main() -> None:
     p.add_argument("--no-gpu", action="store_true", help="advertise as CPU-only")
     p.add_argument("--types", help="comma-separated job types to accept, e.g. echo,batch")
     p.add_argument("--auto-pause", action="store_true", help="yield to the owner automatically")
+    p.add_argument("--join", metavar="CODE", help="volunteers: join this PC with a code from the coordinator admin")
+    p.add_argument("--register-only", action="store_true", help="register/join, write settings, and exit")
     a = p.parse_args()
     w = Worker(a.url, a.home, a.name, a.api_key, False if a.no_gpu else None,
-               a.types.split(",") if a.types else None, a.auto_pause)
+               a.types.split(",") if a.types else None, a.auto_pause, join_code=a.join)
+    if a.register_only:
+        print(f"registered: worker {w.id} -> {w.url} (settings in {w.home})")
+        return
     try:
         w.run()
     except KeyboardInterrupt:
