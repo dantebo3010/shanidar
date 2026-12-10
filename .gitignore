@@ -5,3 +5,8 @@ __pycache__/
 data/
 *.log
 .playwright-mcp/
+
+# Private network/hardware files (switch configs, console logs): never commit
+aruba-*
+*running-config*
+.ruff_cache/
