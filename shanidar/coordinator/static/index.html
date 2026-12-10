@@ -380,6 +380,39 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .pv-sha { padding: 0 var(--s5) var(--s4); font-size: 11px; overflow-wrap: anywhere; }
 .toast a { color: inherit; font-weight: 600; }
 
+/* ===== sharing a PC ===== */
+.head-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.jc-head { flex-wrap: wrap; gap: var(--s2); }
+#share-title:focus, #jc-ready:focus { outline: none; }
+.jc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s4); align-items: center; padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+.jc-row:last-child { border-bottom: 0; }
+.jc-row.off { opacity: .6; }
+.jc-what { display: grid; gap: 2px; min-width: 0; }
+.jc-what b { font-weight: 500; overflow-wrap: anywhere; }
+.jc-what span { font-size: var(--t-xs); color: var(--faint); }
+.jc-side { display: flex; gap: var(--s2); align-items: center; }
+.share-body { padding: var(--s4) var(--s5) var(--s5); display: grid; gap: var(--s4); }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
+.facts section { border: 1px solid var(--line); border-radius: var(--r); padding: var(--s3) var(--s4); background: var(--sunk); }
+.facts h3 { font-size: var(--t-sm); margin-bottom: 6px; }
+.facts ul { margin: 0; padding-inline-start: 1.1em; display: grid; gap: 4px; font-size: var(--t-sm); color: var(--fg-2); }
+.steps-h { font-size: var(--t-md); }
+.share-steps { margin: 0; padding-inline-start: 1.3em; display: grid; gap: var(--s3); font-size: var(--t-sm); }
+.share-steps li > b { font-weight: 600; }
+.share-steps li > span { color: var(--fg-2); }
+.share-steps a { color: inherit; text-underline-offset: 3px; }
+.share-steps .btn { margin-top: var(--s2); }
+.os-pick { margin: var(--s2) 0; }
+.cmd { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2); align-items: start; margin-top: var(--s2); }
+.cmd pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.note-warn { display: flex; gap: var(--s2); align-items: flex-start; font-size: var(--t-xs); color: var(--wait); background: var(--wait-bg); border-radius: var(--r-sm); padding: var(--s2) var(--s3); margin-top: var(--s2); }
+.note-warn .ico { flex: none; width: 14px; height: 14px; margin-top: 1px; }
+.jc-body { padding: var(--s4) var(--s5); display: grid; gap: var(--s3); }
+.jc-code { display: flex; gap: var(--s3); align-items: center; justify-content: space-between; border: 1px dashed var(--key); border-radius: var(--r); padding: var(--s3) var(--s4); background: var(--sel); }
+.jc-code code { font: 600 22px/1.2 var(--f-mono); letter-spacing: .06em; overflow-wrap: anywhere; }
+tr.left-pc td { opacity: .55; }
+.lim { display: block; font-size: var(--t-xs); color: var(--faint); margin-top: 2px; }
+
 /* ===== model downloads ===== */
 .pull-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px var(--s4); align-items: center; padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
 .pull-row:last-child { border-bottom: 0; }
@@ -538,6 +571,10 @@ td.what { min-width: 10rem; }
   .drop, .fs-ups { margin-inline: var(--s4); }
   .fs-panel th, .fs-panel td { padding-inline: 10px; }
   .fs-tools { margin-inline-start: 0; }
+  .facts { grid-template-columns: minmax(0, 1fr); }
+  .share-body, .jc-body { padding-inline: var(--s4); }
+  .cmd { grid-template-columns: minmax(0, 1fr); }
+  .jc-code code { font-size: 18px; }
   .pd-sec th, .pd-sec td { padding-inline: 8px; }
   .pd-sec .table-wrap { margin-inline: -8px; }
   .pl-row { grid-template-columns: 36px minmax(0, 1fr); }
@@ -743,8 +780,12 @@ td.what { min-width: 10rem; }
 
     <section class="view" id="view-network" aria-label="Computers">
       <div class="head"><div><h1>Computers</h1><p>The machines doing the work. Trusted computers are run by Shanidar. Volunteer computers belong to community members and never receive private work.</p></div>
-        <button class="btn" type="button" id="pull-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Download a model</button></div>
+        <div class="head-actions"><button class="btn" type="button" id="pull-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Download a model</button><button class="btn primary" type="button" id="share-open"><svg class="ico" aria-hidden="true"><use href="#i-pc"/></svg>Share your PC</button></div></div>
       <div class="panel stats" id="net-stats" style="--n:4"></div>
+      <div class="panel" id="jc-panel" hidden style="margin-bottom:var(--s5)">
+        <div class="runs-head jc-head"><span>Join codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span style="display:flex;gap:var(--s3);align-items:center"><span class="faint" id="jc-count"></span><button class="btn sm" type="button" id="jc-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New code</button></span></div>
+        <div id="jc-list"></div>
+      </div>
       <div class="panel" id="pulls-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head"><span>Model downloads</span><span class="faint" id="pulls-note"></span></div>
         <div id="pulls-list"></div>
@@ -858,6 +899,55 @@ td.what { min-width: 10rem; }
   </form>
 </dialog>
 
+<dialog class="wide" id="share-dialog" aria-labelledby="share-title">
+  <div class="dlg-head"><div><h2 id="share-title" tabindex="-1">Share your PC</h2><p>Let your computer do useful AI work for the community while you're not using it, and earn credits for verified work.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="share-body">
+    <div class="facts">
+      <section><h3>What runs on your PC</h3><ul>
+        <li>AI chats and embeddings from other members, answered by the models in your Ollama.</li>
+        <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access.</li>
+        <li>Only public work. Private files, agent tools and private plugin runs never go to volunteer PCs.</li></ul></section>
+      <section><h3>What we can't see</h3><ul>
+        <li>Your files, browsing, apps, or anything outside the jobs your PC runs.</li>
+        <li>We receive only a hardware summary (CPU, memory, GPU, system, installed models), whether the PC is free, and job results.</li>
+        <li>You can see the jobs your PC runs; that's why private work never comes to it.</li></ul></section>
+      <section><h3>Your PC comes first</h3><ul>
+        <li>Choose how many CPUs, how much memory, GPU on or off, and which hours, in <code>limits.json</code>. Changes apply within seconds.</li>
+        <li>When memory runs low, your PC stops taking AI jobs by itself.</li></ul></section>
+      <section><h3>How to stop</h3><ul>
+        <li>Pause any time: <code>shanidar worker pause</code>, then <code>resume</code>.</li>
+        <li>Close the worker window: running jobs go back to the queue for another PC.</li>
+        <li>Leave for good: <code>shanidar worker leave</code> removes the PC and its local data.</li></ul></section>
+    </div>
+    <h3 class="steps-h">Set it up</h3>
+    <ol class="share-steps" id="share-steps"></ol>
+    <p class="faint" style="font-size:var(--t-xs)">More detail, including limits and troubleshooting, in the <a href="/install/guide.md" target="_blank" rel="noopener" style="color:inherit">volunteer guide</a>. Credit rates are placeholders while the prototype is tested.</p>
+  </div>
+</dialog>
+
+<dialog id="jc-dialog" aria-labelledby="jc-title">
+  <form id="jc-form" novalidate>
+    <div class="dlg-head"><div><h2 id="jc-title">New join code</h2><p>Someone uses this code once to join their PC as a volunteer. Volunteer PCs never get private work.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-body">
+      <label class="field full"><span>Note</span><input id="jc-note" maxlength="200" placeholder="Who it's for, e.g. Lab PCs, room 2" autocomplete="off"><small>Only admins see this.</small></label>
+      <label class="field"><span>How many PCs</span><input id="jc-uses" type="number" min="1" max="1000" value="1" inputmode="numeric"></label>
+      <label class="field"><span>Expires after</span><select id="jc-hours"><option value="24">1 day</option><option value="72" selected>3 days</option><option value="168">7 days</option><option value="720">30 days</option><option value="2160">90 days</option></select></label>
+      <p class="err full" id="jc-err" role="alert"></p>
+    </div>
+    <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit" id="jc-submit">Create code</button></div>
+  </form>
+  <div id="jc-result" hidden>
+    <div class="dlg-head"><div><h2 id="jc-ready" tabindex="-1">Join code ready</h2><p id="jc-meta"></p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="jc-body">
+      <div class="jc-code"><code id="jc-code"></code><button class="btn sm" type="button" id="jc-copy"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>Copy</button></div>
+      <p class="note-warn"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>Copy it now. For safety only a fingerprint is stored, so you won't see this code again.</span></p>
+      <p style="font-size:var(--t-sm);color:var(--fg-2)">Send the person this code, or this command for their PC:</p>
+      <div id="jc-install"></div>
+    </div>
+    <div class="dlg-foot"><button class="btn primary" type="button" data-close>Done</button></div>
+  </div>
+</dialog>
+
 <dialog id="pull-dialog" aria-labelledby="pull-title">
   <form id="pull-form" novalidate>
     <div class="dlg-head"><div><h2 id="pull-title">Download a model</h2><p>Download an open model to your own computers, so they can run it for you and for the community.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -962,7 +1052,7 @@ const pct = a => a == null ? '–' : (a * 100).toFixed(1) + '%';
 const ago = t => { if (!t) return '–'; const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 45 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
 const clock = t => t ? new Date(t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '';
 const dur = s => s == null || isNaN(s) ? '–' : s < 60 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ' m ' + Math.round(s % 60) + ' s';
-const STATE = { succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['', 'Cancelled'], leased: ['run', 'Running'], running: ['run', 'Running'], queued: ['wait', 'Queued'], released: ['wait', 'Requeued'], online: ['ok', 'Online'], busy: ['run', 'Working'], offline: ['', 'Offline'], paused: ['wait', 'Paused'], connected: ['ok', 'Connected'], low_memory: ['wait', 'Low memory'] };
+const STATE = { succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['', 'Cancelled'], leased: ['run', 'Running'], running: ['run', 'Running'], queued: ['wait', 'Queued'], released: ['wait', 'Requeued'], online: ['ok', 'Online'], busy: ['run', 'Working'], offline: ['', 'Offline'], paused: ['wait', 'Paused'], connected: ['ok', 'Connected'], low_memory: ['wait', 'Low memory'], left: ['', 'Left'] };
 const status = st => { const [c, w] = STATE[st] || ['', st]; return `<span class="status ${c}">${esc(w)}</span>`; };
 const RUNNING = ['leased', 'running', 'queued', 'released'];
 
@@ -1467,11 +1557,12 @@ async function renderJobs() {
 
 /* computers */
 async function renderNetwork() {
-  const ws = await api('/workers');
+  const ws = (await api('/workers')).sort((a, b) => (a.state === 'left') - (b.state === 'left'));
+  const joined = ws.filter(w => w.state !== 'left');
   const online = ws.filter(w => w.state === 'online' || w.state === 'low_memory'), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
   const vram = gpus.reduce((s, w) => s + (w.caps.vram_gb || 0), 0);
   $('#net-stats').innerHTML = `
-    <div class="stat"><span class="k">Online</span><span class="v">${online.length}<span class="faint" style="font-size:14px"> of ${ws.length}</span></span></div>
+    <div class="stat"><span class="k">Online</span><span class="v">${online.length}<span class="faint" style="font-size:14px"> of ${joined.length}</span></span></div>
     <div class="stat"><span class="k">Working now</span><span class="v">${busy.length}</span></div>
     <div class="stat"><span class="k">GPUs online</span><span class="v">${gpus.length}</span></div>
     <div class="stat"><span class="k">GPU memory</span><span class="v">${vram ? +vram.toFixed(1) + ' GB' : '–'}</span></div>`;
@@ -1480,15 +1571,18 @@ async function renderNetwork() {
     else bits.push('<span class="faint">CPU only</span>');
     if (c.cpu_cores) bits.push(`<span class="faint">${c.cpu_cores} cores</span>`);
     if (c.os) bits.push(`<span class="faint">${esc({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', macos: 'macOS' }[String(c.os).toLowerCase()] || c.os)}</span>`);
-    return bits.join(' · '); };
+    const lim = limitsText(c.owner_limits);
+    return bits.join(' · ') + (lim ? `<span class="lim">${esc(lim)}</span>` : ''); };
   netWorkers = ws;
   const pullable = ws.filter(canPull);
   $('#pull-open').hidden = !pullable.length;
   $('#worker-table').innerHTML = ws.length ? `<thead><tr><th>Computer</th><th>Status</th><th class="hide-sm">Hardware</th><th class="hide-sm hide-md">Runs</th><th class="r">Reliability</th><th class="r hide-sm">Last seen</th>${pullable.length ? '<th class="r"><span class="sr">Actions</span></th>' : ''}</tr></thead><tbody>` +
     ws.map(w => { const rel = Math.round((w.reliability ?? 0) * 100), gpu = w.caps?.gpu_name;
-      return `<tr><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${w.trusted ? 'Trusted' : 'Volunteer'}</span></span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
-    : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No computers yet</h3><p>Run <code>shanidar worker</code> on a machine to add it to the network.</p></div></td></tr></tbody>`;
+      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${w.trusted ? 'Trusted' : 'Volunteer'}</span></span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
+    : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
+  $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
+  await renderJoinCodes();
   await renderPulls();
 }
 
@@ -1895,6 +1989,112 @@ function saveToFiles(name, content) {
       const t = document.createElement('div'); t.className = 'toast'; t.innerHTML = `Saved ${esc(f.name)} · <a href="#files">Open Files</a>`; $('#toasts').appendChild(t); setTimeout(() => t.remove(), 5000); } });
 }
 
+
+/* sharing a PC: join codes (admins) and the "Share your PC" guide */
+const until = t => { if (!t) return ''; const s = Math.round(t - Date.now() / 1000), a = Math.abs(s);
+  const span = a < 3600 ? Math.max(1, Math.round(a / 60)) + ' min' : a < 86400 ? Math.round(a / 3600) + ' h' : Math.round(a / 86400) + ' d';
+  return s >= 0 ? 'in ' + span : span + ' ago'; };
+const JC_STATE = { active: ['ok', 'Active'], used: ['', 'Used up'], expired: ['', 'Expired'], revoked: ['bad', 'Revoked'] };
+const limitsText = l => { if (!l) return ''; const b = [];
+  if (l.max_cpus != null) b.push(`${l.max_cpus} ${l.max_cpus === 1 ? 'CPU' : 'CPUs'}`);
+  if (l.max_ram_gb != null) b.push(`${+(+l.max_ram_gb).toFixed(1)} GB`);
+  if (l.use_gpu === false) b.push('no GPU');
+  if (l.hours) b.push(String(l.hours).replace('-', '–'));
+  return b.length ? 'Shares ' + b.join(' · ') : ''; };
+let jcSig = '';
+async function renderJoinCodes() {
+  const panel = $('#jc-panel');
+  if (!ME?.is_admin) { panel.hidden = true; return; }
+  let codes = [];
+  try { codes = await api('/admin/join-codes'); } catch { panel.hidden = true; return; }
+  panel.hidden = false;
+  const sig = JSON.stringify([codes, Math.floor(Date.now() / 60000)]);
+  if (sig === jcSig) return; jcSig = sig;
+  const active = codes.filter(c => c.status === 'active');
+  $('#jc-count').textContent = active.length ? `${active.length} active` : '';
+  $('#jc-list').innerHTML = codes.length ? codes.slice(0, 20).map(c => { const [cls, word] = JC_STATE[c.status] || ['', c.status];
+    const pcs = (c.workers || []).map(w => esc(w.name)).join(', ');
+    return `<div class="jc-row ${c.status === 'active' ? '' : 'off'}">
+      <div class="jc-what"><b>${esc(c.note || 'Join code #' + c.id)}</b><span>${c.uses} of ${c.max_uses} ${c.max_uses === 1 ? 'use' : 'uses'} · ${c.status === 'active' ? 'expires ' + until(c.expires_at) : 'created ' + ago(c.created_at)}${pcs ? ' · joined: ' + pcs : ''}</span></div>
+      <div class="jc-side"><span class="status ${cls}">${esc(word)}</span>${c.status === 'active' ? `<button class="btn ghost sm danger" type="button" data-jc-revoke="${c.id}">Revoke</button>` : ''}</div>
+    </div>`; }).join('')
+    : `<p class="faint" style="padding:var(--s4);font-size:var(--t-sm)">No join codes yet. Create one for each person who wants to share a PC.</p>`;
+  $$('#jc-list [data-jc-revoke]').forEach(b => b.onclick = async () => {
+    if (!armed(b, 'Revoke code?')) return;
+    b.disabled = true;
+    try { await api('/admin/join-codes/' + b.dataset.jcRevoke, { method: 'DELETE' }); toast('Join code revoked'); jcSig = ''; renderJoinCodes(); }
+    catch (e) { b.disabled = false; toast(sentence(e.message), true); }
+  });
+}
+/* install commands, shared by both dialogs */
+const coordUrl = () => location.origin;
+const isLocalOrigin = () => /^https?:\/\/(127\.|localhost|\[::1\])/.test(location.origin);
+function installCmds(code) {
+  const u = coordUrl(), c = code || '<CODE>';
+  return {
+    windows: `irm ${u}/install/worker.ps1 -OutFile install-worker.ps1\npowershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url ${u} -Code ${c}`,
+    unix: `curl -fsSL ${u}/install/worker.sh -o install-worker.sh\nbash install-worker.sh --url ${u} --code ${c}`,
+  };
+}
+function installHTML(code, id) {
+  const cmds = installCmds(code), os = /Win/i.test(navigator.platform || navigator.userAgent) ? 'windows' : 'unix';
+  return `<div class="os-pick">
+      <div class="seg" role="group" aria-label="Operating system" data-os-group="${id}"><button type="button" data-os="windows" aria-pressed="${os === 'windows'}">Windows</button><button type="button" data-os="unix" aria-pressed="${os === 'unix'}">Linux or macOS</button></div>
+    </div>
+    ${['windows', 'unix'].map(k => `<div class="cmd" data-os-panel="${id}:${k}" ${k === os ? '' : 'hidden'}><pre class="codebox">${esc(cmds[k])}</pre><button class="btn sm" type="button" data-copy-cmd="${k}">${ICON('copy')}Copy</button></div>`).join('')}
+    ${isLocalOrigin() ? `<p class="note-warn">${ICON('info')}<span>This page is open at <code>${esc(coordUrl())}</code>, which only works on this computer. Give other PCs the address they can reach, such as your Tailscale or public address.</span></p>` : ''}`;
+}
+function wireInstall(box, code) {
+  const cmds = installCmds(code);
+  box.querySelectorAll('[data-os-group] [data-os]').forEach(b => b.onclick = () => {
+    const g = b.closest('[data-os-group]').dataset.osGroup;
+    b.parentElement.querySelectorAll('[data-os]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    box.querySelectorAll(`[data-os-panel^="${g}:"]`).forEach(p => p.hidden = p.dataset.osPanel !== `${g}:${b.dataset.os}`);
+  });
+  box.querySelectorAll('[data-copy-cmd]').forEach(b => b.onclick = () => copyText(cmds[b.dataset.copyCmd], b));
+}
+/* "Share your PC" guide */
+const shareDlg = $('#share-dialog');
+shareDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => shareDlg.close());
+function openShare() {
+  $('#share-steps').innerHTML = `
+    <li><b>Get a join code.</b> ${ME?.is_admin ? `<span>Create one here; each code can be limited to a number of PCs and expires on its own.</span> <button class="btn sm" type="button" id="share-mk">${ICON('plus')}Create a join code</button>` : '<span>Ask an admin of this Shanidar for one. A code works once (or a few times) and expires.</span>'}</li>
+    <li><b>Install the tools.</b> <span><a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener">uv</a> is required. <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> lets your PC answer AI chats, and <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Docker</a> lets it run sandboxed jobs. Both are optional; the installer tells you what's missing and never installs system software itself.</span></li>
+    <li><b>Run the installer</b> in a terminal, with your code instead of <code>&lt;CODE&gt;</code>:${installHTML('', 'share')}</li>
+    <li><b>Start sharing</b> with <code>start-worker</code> in the folder the installer prints. It never starts on its own at login.</li>`;
+  wireInstall($('#share-steps'), '');
+  $('#share-mk')?.addEventListener('click', () => { shareDlg.close(); openJoinCode(); });
+  shareDlg.showModal(); $('#share-title').focus();
+}
+$('#share-open').onclick = openShare;
+/* new join code (admins) */
+const jcDlg = $('#jc-dialog');
+jcDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => jcDlg.close());
+function openJoinCode() {
+  $('#jc-form').hidden = false; $('#jc-result').hidden = true; $('#jc-err').textContent = '';
+  $('#jc-uses').value = 1; $('#jc-hours').value = '72'; $('#jc-note').value = '';
+  jcDlg.showModal(); setTimeout(() => $('#jc-note').focus(), 30);
+}
+$('#jc-new').onclick = openJoinCode;
+$('#jc-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const uses = +$('#jc-uses').value, hours = +$('#jc-hours').value, note = $('#jc-note').value.trim();
+  if (!(Number.isInteger(uses) && uses >= 1 && uses <= 1000)) { $('#jc-err').textContent = 'Number of PCs must be a whole number from 1 to 1,000.'; return; }
+  $('#jc-submit').disabled = true;
+  try {
+    const r = await api('/admin/join-codes', { method: 'POST', body: JSON.stringify({ uses, expires_in_hours: hours, note: note || null }) });
+    $('#jc-form').hidden = true; $('#jc-result').hidden = false;
+    $('#jc-code').textContent = r.code;
+    $('#jc-meta').textContent = `Works for ${r.uses} ${r.uses === 1 ? 'PC' : 'PCs'}, expires ${until(r.expires_at)}.`;
+    $('#jc-install').innerHTML = installHTML(r.code, 'jc');
+    wireInstall($('#jc-install'), r.code);
+    $('#jc-copy').onclick = ev => copyText(r.code, ev.currentTarget);
+    $('#jc-ready').focus();
+    jcSig = ''; renderJoinCodes();
+  } catch (ex) { $('#jc-err').textContent = sentence(ex.message); }
+  finally { $('#jc-submit').disabled = false; }
+});
+
 /* credits */
 async function renderCredits() {
   const l = await api('/ledger');
@@ -2285,7 +2485,7 @@ async function refresh(first) {
     if (view === 'files' && !anyDialogOpen()) await renderFiles(first);
     if (view === 'plugins' && !anyDialogOpen() && document.activeElement?.id !== 'pl-q') await renderPlugins(first);
     if (view === 'jobs') await renderJobs();
-    if (view === 'network') await renderNetwork();
+    if (view === 'network' && !anyDialogOpen()) await renderNetwork();
     if (view === 'credits') await renderCredits();
     if (view === 'connections' && !document.activeElement?.matches('#conn-list input')) await renderConnections();
   } catch (e) { if (e.message !== 'Please sign in') console.warn(e); }
