@@ -311,3 +311,25 @@ def test_secrets_are_written_owner_only(tmp_path):
     assert p.read_text() == "sk-secret\n"
     if os.name != "nt":
         assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+
+def test_package_zip_is_an_allowlist(tmp_path, monkeypatch):
+    """A stray .env, note or swap file dropped into shanidar/ must never be published."""
+    import io
+    import shutil
+    import zipfile
+    repo = tmp_path / "repo"
+    shutil.copytree(onboarding.REPO / "shanidar", repo / "shanidar", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(onboarding.REPO / "pyproject.toml", repo / "pyproject.toml")
+    planted = {"shanidar/.env": "TOKEN=x", "shanidar/coordinator/secret.txt": "x", "shanidar/worker/.agent.py.swp": "x",
+               "shanidar/coordinator/static/.env.js": "x", "shanidar/coordinator/static/notes.md": "x",
+               "shanidar/coordinator/admin.key": "x", "shanidar/cli/data.db": "x"}
+    for rel, text in planted.items():
+        (repo / rel).write_text(text)
+    monkeypatch.setattr(onboarding, "REPO", repo)
+    monkeypatch.setattr(onboarding, "_PACKAGE_ZIP", {})
+    names = zipfile.ZipFile(io.BytesIO(onboarding.package_zip())).namelist()
+    for rel in planted:
+        assert f"shanidar-src/{rel}" not in names
+    assert "shanidar-src/shanidar/coordinator/static/index.html" in names
+    assert all(n.endswith(".py") or n.endswith("pyproject.toml") or "/coordinator/static/" in n for n in names)

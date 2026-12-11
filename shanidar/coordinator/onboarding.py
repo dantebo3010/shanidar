@@ -103,13 +103,26 @@ INSTALLERS = {"worker.ps1": "scripts/install-worker.ps1", "worker.sh": "scripts/
 _PACKAGE_ZIP: dict = {}
 
 
+# ALLOWLIST of what the public package may contain: Python source, and the web UI's own file types under
+# coordinator/static. Anything else dropped into shanidar/ (a .env, an editor swap file, a local note) is
+# never published.
+STATIC_UI_SUFFIXES = (".html", ".css", ".js", ".svg", ".png", ".ico", ".woff2")
+
+
+def publishable(p: Path) -> bool:
+    if not p.is_file() or "__pycache__" in p.parts or p.name.startswith("."):
+        return False
+    rel = p.relative_to(REPO / "shanidar")
+    if p.suffix == ".py":
+        return True
+    return rel.parts[:2] == ("coordinator", "static") and p.suffix.lower() in STATIC_UI_SUFFIXES
+
+
 def package_zip() -> bytes:
     """This coordinator's own Shanidar code as an installable source archive, so volunteers install exactly
     the version the coordinator runs, from the coordinator, with no other download source. Only the Python
     package and pyproject.toml are included (never data/, keys, tests or git history). Cached per code mtime."""
-    files = [REPO / "pyproject.toml"] + sorted(
-        p for p in (REPO / "shanidar").rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p.suffix not in (".pyc", ".pyo"))
+    files = [REPO / "pyproject.toml"] + sorted(p for p in (REPO / "shanidar").rglob("*") if publishable(p))
     stamp = max(p.stat().st_mtime for p in files)
     if _PACKAGE_ZIP.get("stamp") != stamp:
         buf = io.BytesIO()
