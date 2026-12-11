@@ -380,6 +380,20 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .pv-sha { padding: 0 var(--s5) var(--s4); font-size: 11px; overflow-wrap: anywhere; }
 .toast a { color: inherit; font-weight: 600; }
 
+/* ===== first steps (nothing available yet) ===== */
+.welcome.start { max-width: 640px; }
+.welcome.start p { max-width: 52ch; }
+.start-opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s3); margin-top: var(--s4); width: 100%; text-align: start; }
+.start-opts button { display: grid; gap: 6px; align-content: start; justify-items: start; text-align: start; padding: var(--s4); border: 1px solid var(--line-2); border-radius: var(--r); background: var(--panel); color: var(--fg); transition: border-color .15s var(--ease), background .15s var(--ease); }
+.start-opts button:hover { border-color: var(--fg); }
+.start-opts button:first-child { border-color: color-mix(in srgb, var(--key) 60%, var(--line-2)); }
+.start-opts .ico { color: var(--key-text); }
+.start-opts b { font-weight: 600; }
+.start-opts span { font-size: var(--t-sm); color: var(--muted); line-height: 1.45; }
+.page-note { margin: 0 0 var(--s5); }
+.linkish { border: 0; background: none; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+#model:disabled { opacity: .7; }
+
 /* ===== sharing a PC ===== */
 .head-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .jc-head { flex-wrap: wrap; gap: var(--s2); }
@@ -574,6 +588,7 @@ td.what { min-width: 10rem; }
   .fs-panel th, .fs-panel td { padding-inline: 10px; }
   .fs-tools { margin-inline-start: 0; }
   .facts { grid-template-columns: minmax(0, 1fr); }
+  .start-opts { grid-template-columns: minmax(0, 1fr); }
   .share-body, .jc-body { padding-inline: var(--s4); }
   .cmd { grid-template-columns: minmax(0, 1fr); }
   .jc-code code { font-size: 18px; }
@@ -707,6 +722,7 @@ td.what { min-width: 10rem; }
         <div><h1>Labs</h1><p>Train models on community computers. Runs save a checkpoint every epoch, so they carry on elsewhere if a computer goes away.</p></div>
         <button class="btn primary" type="button" id="new-exp"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New experiment</button>
       </div>
+      <p class="note-warn page-note" id="labs-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>No computer that can run experiments is online right now. You can still start one: it waits in the queue and starts when a computer joins. <button type="button" class="linkish" data-open-share>Share your PC</button></span></p>
       <div class="labs">
         <div class="panel runs">
           <div class="runs-head"><span>Experiments</span><span class="num faint" id="run-count"></span></div>
@@ -783,6 +799,7 @@ td.what { min-width: 10rem; }
     <section class="view" id="view-network" aria-label="Computers">
       <div class="head"><div><h1>Computers</h1><p>The machines doing the work. Trusted computers are run by Shanidar. Volunteer computers belong to community members and never receive private work.</p></div>
         <div class="head-actions"><button class="btn" type="button" id="pull-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Download a model</button><button class="btn primary" type="button" id="share-open"><svg class="ico" aria-hidden="true"><use href="#i-pc"/></svg>Share your PC</button></div></div>
+      <p class="note-warn page-note" id="net-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>No computers are online right now. Community chat, experiments and agents wait until one joins. Your own PC and API keys work any time. <button type="button" class="linkish" data-open-share>Share your PC</button></span></p>
       <div class="panel stats" id="net-stats" style="--n:4"></div>
       <div class="panel" id="jc-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head jc-head"><span>Join codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span style="display:flex;gap:var(--s3);align-items:center"><span class="faint" id="jc-count"></span><button class="btn sm" type="button" id="jc-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New code</button></span></div>
@@ -982,7 +999,7 @@ td.what { min-width: 10rem; }
 <dialog id="exp-dialog" aria-labelledby="exp-dialog-title">
   <form id="exp-form" novalidate>
     <div class="dlg-head">
-      <div><h2 id="exp-dialog-title">New experiment</h2><p>A small neural-network classifier, trained on community computers.</p></div>
+      <div><h2 id="exp-dialog-title">New experiment</h2><p>A small neural-network classifier, trained on community computers.</p><p class="note-warn" id="exp-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>No computer that can run it is online right now, so it will wait in the queue.</span></p></div>
       <button class="btn ghost sm" type="button" id="exp-close" aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="dlg-body">
@@ -1148,7 +1165,21 @@ const history = [];
 let controller = null;
 const logEl = $('#log'), inner = $('#log-inner');
 const SUGGEST = ['Explain how a neural network learns', 'Write a Python function to remove duplicates', 'Make a 4-week plan to learn statistics', 'What is open-source software?'];
+let noModels = false;
 function welcome() {
+  if (noModels) {
+    inner.innerHTML = `<div class="welcome start">${MARK()}<h1>No AI model is available to you yet</h1>
+      <p>Free chat runs on community computers, and none with a model is online right now. You can start in one of these ways:</p>
+      <div class="start-opts">
+        <button type="button" data-start="share">${ICON('pc')}<b>Share your PC</b><span>Run free, private models on your own computer, and help others while you're away.</span></button>
+        <button type="button" data-start="connections">${ICON('link')}<b>Use your own API key</b><span>OpenAI, Anthropic, Google, OpenRouter and more. The provider bills you.</span></button>
+        <button type="button" data-start="network">${ICON('gpu')}<b>See who's online</b><span>Community computers come and go. Chat works again when one with a model is online.</span></button>
+      </div></div>`;
+    inner.querySelector('[data-start="share"]').onclick = () => openShare();
+    inner.querySelector('[data-start="connections"]').onclick = () => { location.hash = 'connections'; };
+    inner.querySelector('[data-start="network"]').onclick = () => { location.hash = 'network'; };
+    return;
+  }
   inner.innerHTML = `<div class="welcome">${MARK()}<h1>What can I help with?</h1><p>Run a model on <b>your own PC</b>, free and private, or on <b>community computers</b> shared by Shanidar members.</p><div class="suggest">${SUGGEST.map(s => `<button type="button">${esc(s)}</button>`).join('')}</div></div>`;
   inner.querySelectorAll('.suggest button').forEach(b => b.onclick = () => { $('#prompt').value = b.textContent; autosize(); send(); });
   $('#newchat').hidden = true;
@@ -1161,11 +1192,11 @@ function setSending(on) {
   b.setAttribute('aria-label', on ? 'Stop' : 'Send'); b.title = on ? 'Stop' : 'Send (Enter)';
   syncSend();
 }
-function syncSend() { $('#send').classList.toggle('idle', !controller && !$('#prompt').value.trim()); }
+function syncSend() { $('#send').classList.toggle('idle', !controller && (noModels || !$('#prompt').value.trim())); }
 async function send() {
   if (controller) { controller.abort(); return; }
   const text = $('#prompt').value.trim(); if (!text) { $('#prompt').focus(); return; }
-  if (!$('#model').value) { toast('No models are available yet. Start a worker or connect a provider.', true); return; }
+  if (!$('#model').value) { toast('No AI model is available yet. Share your PC or add an API key in Connections to start.', true); return; }
   inner.querySelector('.welcome')?.remove(); $('#newchat').hidden = false;
   $('#prompt').value = ''; autosize();
   history.push({ role: 'user', content: text });
@@ -1245,6 +1276,10 @@ async function loadModels(force) {
   const order = Object.keys(groups).sort((a, b) => (b.startsWith('Your') - a.startsWith('Your')) || (b.startsWith('Comm') - a.startsWith('Comm')) || a.localeCompare(b));
   sel.innerHTML = ms.length ? order.map(g => `<optgroup label="${esc(g)}">${groups[g].map(id => `<option value="${esc(id)}">${esc(id.split('/').slice(1).join('/'))}</option>`).join('')}</optgroup>`).join('') : '<option value="">No models available</option>';
   if (ms.includes(cur)) sel.value = cur;
+  sel.disabled = !ms.length;
+  const was = noModels; noModels = !ms.length;
+  if (was !== noModels && inner.querySelector('.welcome')) welcome();
+  syncSend();
 }
 $('#model').onchange = () => store.set('shanidar_model', $('#model').value);
 function autosize() { const t = $('#prompt'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, parseFloat(getComputedStyle(t).maxHeight) || 220) + 'px'; syncSend(); }
@@ -1383,7 +1418,7 @@ const EVT = { submitted: 'Submitted', leased: 'Started', checkpoint: 'Checkpoint
 function renderExp(j, all) {
   const box = $('#exp');
   if (!j) {
-    box.innerHTML = `<div class="empty">${MARK()}<h3>${all.length ? 'Pick an experiment' : 'No experiments yet'}</h3><p>${all.length ? 'Choose one from the list to see how it went.' : 'Train your first model on community computers. It takes about a minute.'}</p>${all.length ? '' : `<button class="btn primary" type="button" id="empty-new">${ICON('plus')}New experiment</button>`}</div>`;
+    box.innerHTML = `<div class="empty">${MARK()}<h3>${all.length ? 'Pick an experiment' : 'No experiments yet'}</h3><p>${all.length ? 'Choose one from the list to see how it went.' : 'Train your first model on community computers. It takes about a minute once a computer picks it up.'}</p>${all.length ? '' : `<button class="btn primary" type="button" id="empty-new">${ICON('plus')}New experiment</button>`}</div>`;
     box.querySelector('#empty-new')?.addEventListener('click', () => $('#new-exp').click());
     return;
   }
@@ -1507,6 +1542,8 @@ async function renderLabs(first) {
     $('#exp').innerHTML = '<div style="padding:var(--s5);display:grid;gap:12px"><span class="skel" style="width:40%;height:18px"></span><span class="skel" style="width:70%"></span><span class="skel" style="height:180px;margin-top:12px"></span></div>';
   }
   const [jobsAll, groups] = await Promise.all([api('/jobs?limit=200'), api('/groups').catch(() => [])]);
+  const canRun = await batchOnline();
+  $('#labs-note').hidden = canRun; $('#exp-note').hidden = canRun;
   const all = jobsAll.filter(j => isExp(j) && !j.parent_id);
   const items = [...all.map(j => ({ key: 'e:' + j.id, t: j.created_at, j })), ...groups.map(g => ({ key: 's:' + g.id, t: g.created_at, g }))].sort((x, y) => y.t - x.t);
   $('#run-count').textContent = items.length || '';
@@ -1559,10 +1596,13 @@ async function renderJobs() {
 
 /* computers */
 async function renderNetwork() {
-  const ws = (await api('/workers')).sort((a, b) => (a.state === 'left') - (b.state === 'left'));
+  const ws = (await api('/workers')).filter(w => w.state !== 'left' || ME?.is_admin || w.owner_user_id === ME?.id)
+    .sort((a, b) => (a.state === 'left') - (b.state === 'left'));
+  wsCache = { at: Date.now(), list: ws };
   const joined = ws.filter(w => w.state !== 'left');
   const online = ws.filter(w => w.state === 'online' || w.state === 'low_memory'), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
   const vram = gpus.reduce((s, w) => s + (w.caps.vram_gb || 0), 0);
+  $('#net-note').hidden = online.length > 0;
   $('#net-stats').innerHTML = `
     <div class="stat"><span class="k">Online</span><span class="v">${online.length}<span class="faint" style="font-size:14px"> of ${joined.length}</span></span></div>
     <div class="stat"><span class="k">Working now</span><span class="v">${busy.length}</span></div>
@@ -1744,10 +1784,12 @@ const agDlg = $('#ag-dialog');
 agDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => agDlg.close());
 function syncAgModel() {
   const m = $('#ag-model').value;
-  $('#ag-model-help').textContent = m.startsWith('community/') ? 'Community models run on members’ computers, and each step counts toward your free chats. Don’t give this task private information.' :
+  const files = $$('#ag-tools input:checked').some(x => x.value.startsWith('workspace:'));
+  $('#ag-model-help').textContent = m.startsWith('community/') ? (files ? 'Because this task can read your files, it runs only on trusted computers or your own PC, never on volunteers’ computers. Each step counts toward your free chats.' : 'Community models run on members’ computers, and each step counts toward your free chats. Don’t give this task private information.') :
     m.startsWith('local/') ? 'Runs on your own PC: private, and free.' : m ? 'Runs with your own provider key; the provider bills you.' : '';
 }
 $('#ag-model').addEventListener('change', syncAgModel);
+$('#ag-tools').addEventListener('change', syncAgModel);
 async function openAgentDialog() {
   $('#ag-err').textContent = '';
   let ms = [], tools = [];
@@ -1761,6 +1803,9 @@ async function openAgentDialog() {
   const pref = store.get('shanidar_agent_model') || ['local/llama3.1:8b', 'community/llama3.1:8b'].find(id => ms.includes(id)) || ms.find(id => /llama3\.1|qwen2\.5/.test(id));
   if (pref && ms.includes(pref)) $('#ag-model').value = pref;
   syncAgModel();
+  $('#ag-model').disabled = !ms.length;
+  $('#ag-submit').disabled = !ms.length;
+  if (!ms.length) $('#ag-model-help').textContent = 'No model is available to you yet. Share your PC or add an API key in Connections, then come back. Community models appear here when a community computer with one is online.';
   $('#ag-tools').innerHTML = tools.map(t => `<label class="tool-check"><input type="checkbox" value="${esc(t.id)}" ${t.id === 'run_python' ? 'checked' : ''}><span><b style="font-weight:500">${esc(t.name)}</b>${t.kind === 'prompt' || t.kind === 'script' ? ` <span class="chip">${esc(t.kind)}</span>` : ''}<small>${esc(t.description || '')}</small></span></label>`).join('');
   agDlg.showModal(); setTimeout(() => $('#ag-goal').focus(), 30);
 }
@@ -1992,6 +2037,16 @@ function saveToFiles(name, content) {
 }
 
 
+/* who is online right now (cached briefly; used for "this will wait" notes) */
+let wsCache = { at: 0, list: [] };
+async function workersNow() {
+  if (Date.now() - wsCache.at > 15000) { try { wsCache = { at: Date.now(), list: await api('/workers') }; } catch { wsCache.at = Date.now(); } }
+  return wsCache.list;
+}
+const isOnline = w => w.state === 'online' || (w.state === 'low_memory' && ME && w.owner_user_id === ME.id);
+async function batchOnline() { return (await workersNow()).some(w => isOnline(w) && (w.caps?.job_types || []).includes('batch')); }
+document.addEventListener('click', e => { if (e.target.closest('[data-open-share]')) openShare(); });
+
 /* sharing a PC: join codes (admins) and the "Share your PC" guide */
 const until = t => { if (!t) return ''; const s = Math.round(t - Date.now() / 1000), a = Math.abs(s);
   const span = a < 3600 ? Math.max(1, Math.round(a / 60)) + ' min' : a < 86400 ? Math.round(a / 3600) + ' h' : Math.round(a / 86400) + ' d';
@@ -2109,7 +2164,7 @@ async function renderCredits() {
   $('#ledger-table').innerHTML = l.entries.length ? `<thead><tr><th>When</th><th>Type</th><th>For</th><th class="r hide-sm">Work</th><th class="r">Credits</th><th class="hide-sm">Rate</th></tr></thead><tbody>` +
     l.entries.map(e => { const [c, w] = KIND[e.kind] || ['', e.kind];
       return `<tr><td class="faint" style="white-space:nowrap">${ago(e.created_at)}</td><td><span class="status ${c}">${esc(w)}</span></td><td>${e.job_id ? 'Job #' + e.job_id : ''}${e.worker_id ? ` <span class="faint">· computer ${e.worker_id}</span>` : ''}</td><td class="r num hide-sm">${e.work_units} <span class="faint">${esc(String(e.unit).replace('_', ' '))}</span></td><td class="r num amt ${e.delta > 0 ? 'pos' : ''}">${e.delta > 0 ? '+' : ''}${e.delta}</td><td class="hide-sm faint mono">${esc(e.rate_version)}</td></tr>`; }).join('') + '</tbody>'
-    : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No credits yet</h3><p>Add a computer with <code>shanidar worker</code>. Credits appear here once its work is verified.</p></div></td></tr></tbody>`;
+    : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No credits yet</h3><p>Share your PC to earn credits. They appear here once its work is checked.</p><button class="btn" type="button" data-open-share>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
 }
 
 /* connections */

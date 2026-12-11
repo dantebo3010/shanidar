@@ -14,11 +14,15 @@ Tools (MVP, no internet, nothing runs on the coordinator itself):
                   the files never go to a volunteer computer)
   * finish      - ends the run with the final answer
 
+Privacy: a run that can read the user's files sends its model calls as PRIVATE jobs, so file contents only
+ever reach trusted PCs or the user's own (never a volunteer). Runs without file tools stay public for now.
+
 Limits: max_steps model calls (hard cap 50) and max_minutes of active time (hard cap 120). Model calls go through
 the normal gateway, so community calls count against the free chat quota exactly like chats do.
 """
 import asyncio
 import json
+import re
 import time
 from contextlib import asynccontextmanager
 
@@ -26,7 +30,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.requests import Request as StarletteRequest
 
-from shanidar.coordinator import auth, files, groups, jobs, plugins, providers
+from shanidar.coordinator import auth, files, gateway, groups, jobs, plugins, providers
 from shanidar.coordinator.db import TERMINAL, now, row, tx
 
 SCHEMA = """
@@ -321,7 +325,8 @@ async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id
             return _sandbox_result(j), {"job_id": job["id"], "worker_id": j.get("worker_id")}
         text = inp if isinstance(inp, str) else json.dumps(inp)
         data, err = await call_model(app, user, run["model"], [{"role": "system", "content": v["body"]},
-                                                              {"role": "user", "content": text}], None, stop)
+                                                              {"role": "user", "content": text}], None, stop,
+                                     private=run_is_private(run))
         if err:
             return json.dumps({"error": err}), {}
         msg = data["choices"][0]["message"]
@@ -338,14 +343,21 @@ def _gateway_handler(app):
     raise RuntimeError("gateway not registered")
 
 
+def run_is_private(run: dict) -> bool:
+    """A run that can read the user's files must keep its model calls on trusted PCs."""
+    return bool(_workspace_ids(run["tools"]))
+
+
 async def call_model(app, user: dict, model: str, messages: list, tools: list | None,
-                     stop: asyncio.Event) -> tuple[dict | None, str | None]:
+                     stop: asyncio.Event, private: bool = False,
+                     extra_body: dict | None = None) -> tuple[dict | None, str | None]:
     """One non-streaming chat completion through the gateway, in-process. Returns (response, error).
     Setting `stop` looks like a client disconnect to the gateway, so a pause/cancel doesn't wait for the model."""
     fake = getattr(app.state, "agent_model", None)  # tests inject a fake model here
     if fake is not None:
         return await fake(model, messages, tools, stop)
-    body = {"model": model, "messages": messages, "stream": False, "temperature": 0.2, "max_tokens": MAX_TOKENS}
+    body = {"model": model, "messages": messages, "stream": False, "temperature": 0.2, "max_tokens": MAX_TOKENS,
+            **(extra_body or {})}
     if tools:
         body["tools"] = tools
     sent = False
@@ -361,7 +373,8 @@ async def call_model(app, user: dict, model: str, messages: list, tools: list | 
 
     scope = {"type": "http", "method": "POST", "path": "/v1/chat/completions", "raw_path": b"/v1/chat/completions",
              "query_string": b"", "headers": [(b"content-type", b"application/json")], "app": app,
-             "client": ("agent", 0), "server": ("coordinator", 0), "scheme": "http", "root_path": ""}
+             "client": ("agent", 0), "server": ("coordinator", 0), "scheme": "http", "root_path": "",
+             gateway.PRIVATE_SCOPE_KEY: private}
     resp = await _gateway_handler(app)(StarletteRequest(scope, receive), user=user)
     try:
         data = json.loads(resp.body or b"{}")
@@ -384,7 +397,21 @@ def _messages(run: dict, steps: list[dict]) -> list[dict]:
             msgs.append(s["data"]["message"])
         elif s["kind"] == "tool" and s["state"] != "running":
             msgs.append({"role": "tool", "tool_call_id": s["tool_call_id"], "content": (s["content"] or "")[:RESULT_CHARS]})
+        elif s["kind"] == "note" and (s["data"] or {}).get("nudge"):
+            msgs.append({"role": "user", "content": NUDGE})
     return msgs
+
+
+NUDGE = ("That was not an answer: you wrote a tool call as text. Call a tool properly, or call finish with your "
+         "final answer in plain words.")
+MAX_NUDGES = 2
+_TOOL_TEXT = re.compile(r'^\s*[{}\[\]]?\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(parameters|arguments)"\s*:')
+
+
+def looks_like_tool_call(text: str) -> bool:
+    """Small models sometimes 'answer' with a tool call written out as JSON text instead of calling it."""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    return bool(lines) and sum(bool(_TOOL_TEXT.match(ln)) for ln in lines) * 2 >= len(lines)
 
 
 COMMITTING = {"finish", "write_workspace_file"}
@@ -399,11 +426,40 @@ def _call_index(steps: list[dict], call: dict) -> int:
     return next((i for i, c in enumerate(calls) if c["id"] == call["id"]), 0)
 
 
+def _lookup_key(name: str, args: dict) -> str:
+    """Identity of a lookup, so re-reading the same thing counts as already seen (offset 0 = no offset)."""
+    a = {k: v for k, v in (args or {}).items() if not (k == "offset" and v in (0, "0", None, ""))}
+    return name + json.dumps(a, sort_keys=True, default=str)
+
+
+def _seen_before(steps: list[dict]) -> set[str]:
+    """Lookups that finished in EARLIER turns: the model has seen their results already."""
+    last = max((i for i, s in enumerate(steps) if s["kind"] == "model"), default=0)
+    out = set()
+    for s in steps[:last]:
+        if s["kind"] == "tool" and s["state"] == "done" and (s["tool"] or "") not in COMMITTING:
+            try:
+                out.add(_lookup_key(s["tool"], json.loads(s["input"] or "{}")))
+            except ValueError:
+                pass
+    return out
+
+
 def _looked_this_turn(steps: list[dict]) -> bool:
-    """True if a lookup tool of the last model turn already ran (so a resumed turn keeps holding back writes)."""
+    """True if a NEW lookup of the last model turn already ran (so a resumed turn keeps holding back writes).
+    Re-reading something seen in an earlier turn doesn't count: the model already knows that data."""
     last = max((i for i, s in enumerate(steps) if s["kind"] == "model"), default=None)
-    return last is not None and any(s["kind"] == "tool" and s["state"] != "running"
-                                    and (s["tool"] or "") not in COMMITTING for s in steps[last + 1:])
+    if last is None:
+        return False
+    seen = _seen_before(steps)
+    for s in steps[last + 1:]:
+        if s["kind"] == "tool" and s["state"] != "running" and (s["tool"] or "") not in COMMITTING:
+            try:
+                if _lookup_key(s["tool"], json.loads(s["input"] or "{}")) not in seen:
+                    return True
+            except ValueError:
+                return True
+    return False
 
 
 def _pending_tools(steps: list[dict]) -> list[dict]:
@@ -447,7 +503,7 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
 
         pending = _pending_tools(steps)
         if pending:
-            looked = _looked_this_turn(steps)
+            looked, seen = _looked_this_turn(steps), _seen_before(steps)
             for call in pending:
                 if stop.is_set():
                     return
@@ -462,7 +518,7 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
                     _add_step(conn, run_id, "tool", tool=name, tool_call_id=call["id"], input=json.dumps(args),
                               state="failed", content=json.dumps({"error": HELD_BACK}))
                     continue
-                if name not in COMMITTING:
+                if name not in COMMITTING and _lookup_key(name, args) not in seen:
                     looked = True
                 if name == "finish" or names.get(name) == "finish":
                     answer = str(args.get("answer") or args.get("input") or "").strip() or "(no answer given)"
@@ -494,7 +550,8 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
             _set_state(conn, run_id, "failed", error="step limit reached")
             return
         started = time.monotonic()
-        data, err = await call_model(app, user, run["model"], _messages(run, steps), schemas, stop)
+        data, err = await call_model(app, user, run["model"], _messages(run, steps), schemas, stop,
+                                     private=run_is_private(run))
         if stop.is_set():
             return  # paused/cancelled while the model was thinking; this call is simply redone on resume
         with tx(conn):  # count the model call against the step limit
@@ -512,6 +569,17 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
             "message": message, "usage": data.get("usage"), "route": info.get("route"), "model": info.get("model"),
             "worker_id": info.get("worker_id"), "seconds": round(time.monotonic() - started, 2)})
         if not message.get("tool_calls"):
+            if looks_like_tool_call(message["content"]):
+                nudges = sum(1 for s in steps if s["kind"] == "note" and (s["data"] or {}).get("nudge"))
+                if nudges >= MAX_NUDGES:
+                    msg_ = ("Stopped: the model kept writing tool calls as text instead of using them or answering. "
+                            "Try a model with better tool support, such as qwen2.5 or llama3.1.")
+                    _add_step(conn, run_id, "error", content=msg_)
+                    _set_state(conn, run_id, "failed", error="the model wrote tool calls as text instead of answering")
+                    return
+                _add_step(conn, run_id, "note", content="The model wrote a tool call as text; asked it to try again.",
+                          data={"nudge": True})
+                continue
             # a plain answer without calling finish: accept it as the final answer
             answer = message["content"].strip() or "(the model stopped without an answer)"
             _add_step(conn, run_id, "answer", content=answer)

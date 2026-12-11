@@ -98,16 +98,21 @@ def fallback_chain(conn, user: dict, model_id: str, body: dict) -> tuple[list[st
     return chain, min(max(wait, 1.0), 120.0)
 
 
-def serving(user_id: int | None) -> tuple[str, tuple]:
+def serving(user_id: int | None, private: bool = False) -> tuple[str, tuple]:
     """SQL condition for workers that would run a model job for this user: online PCs, plus the user's OWN
-    PCs that are low on memory (owner first protects owners from strangers' jobs, never from their own)."""
+    PCs that are low on memory (owner first protects owners from strangers' jobs, never from their own).
+    private: only PCs allowed to see private work, i.e. trusted ones or the user's own (as scheduler.feasible)."""
     if user_id is None:
-        return "state = 'online'", ()
-    return "(state = 'online' OR (state = 'low_memory' AND owner_user_id = ?))", (user_id,)
+        return ("state = 'online' AND trusted = 1", ()) if private else ("state = 'online'", ())
+    cond, args = "(state = 'online' OR (state = 'low_memory' AND owner_user_id = ?))", (user_id,)
+    if private:
+        return cond + " AND (trusted = 1 OR owner_user_id = ?)", args + (user_id,)
+    return cond, args
 
 
-def community_has_model(conn, model: str, job_type: str = "chat", user_id: int | None = None) -> bool:
-    cond, args = serving(user_id)
+def community_has_model(conn, model: str, job_type: str = "chat", user_id: int | None = None,
+                        private: bool = False) -> bool:
+    cond, args = serving(user_id, private)
     for r in conn.execute(f"SELECT caps FROM workers WHERE {cond}", args):
         caps = json.loads(r["caps"])
         if job_type in caps.get("job_types", []) and scheduler.has_model(caps, model):
@@ -116,6 +121,8 @@ def community_has_model(conn, model: str, job_type: str = "chat", user_id: int |
 
 
 LOW_MEMORY_WARNING = "your PC is low on memory; this may be slow"
+# Set by in-process callers (agents) on the ASGI scope to keep a request on trusted PCs; see _run_on_workers.
+PRIVATE_SCOPE_KEY = "shanidar_private"
 
 
 def low_memory_warning(conn, user_id: int, model: str, job_type: str) -> dict:
@@ -584,6 +591,10 @@ def register(app: FastAPI) -> None:
         conn = request.app.state.db.conn
         can_skip = wait_s is not None
         req = {"model": r.model}
+        # Private: your own PC, or an in-process caller (an agent that can read your files) that marked the request.
+        # It's a scope key, not a header or body field, so no HTTP client can set it. Read here, so every attempt
+        # in a fallback chain gets it.
+        private = r.kind == providers.LOCAL or bool(request.scope.get(PRIVATE_SCOPE_KEY))
         if r.kind == providers.LOCAL:
             req["owner_only"] = user["id"]
             mine = [row(w) for w in conn.execute(
@@ -600,6 +611,13 @@ def register(app: FastAPI) -> None:
                 if can_skip:
                     return Skip("free community limit reached")
                 return _oai_error(429, e.detail, "rate_limit_exceeded")
+            if private and not community_has_model(conn, r.model, "chat", user["id"], private=True):
+                # never queue private work that only volunteer PCs could take: it would wait forever
+                if can_skip:
+                    return Skip(f"no trusted computer has {r.model}")
+                return _oai_error(404, f"no trusted computer has '{r.model}' right now. This request may contain "
+                                       "your files, so it only runs on trusted computers or your own PC.",
+                                  "model_not_found")
             if not community_has_model(conn, r.model, "chat", user["id"]):
                 if can_skip:
                     return Skip(f"no online community worker has {r.model}")
@@ -616,7 +634,7 @@ def register(app: FastAPI) -> None:
             return _oai_error(400, str(e))
         if n_images:
             # only machines whose copy of this model reports Ollama's "vision" capability may take the job
-            cond, args = serving(user["id"])
+            cond, args = serving(user["id"], private)
             q = f"SELECT caps FROM workers WHERE {cond}" + (" AND owner_user_id = ?" if r.kind == providers.LOCAL else "")
             args = args + ((user["id"],) if r.kind == providers.LOCAL else ())
             caps_list = [json.loads(w["caps"]) for w in conn.execute(q, args)]
@@ -631,7 +649,7 @@ def register(app: FastAPI) -> None:
         tools = body.get("tools")
         if tools and body.get("tool_choice") != "none":
             spec["tools"] = tools  # Ollama takes the OpenAI function-tool schema as-is
-        job = jobs.create_job(conn, user, "chat", spec, req, "private" if r.kind == providers.LOCAL else "public")
+        job = jobs.create_job(conn, user, "chat", spec, req, "private" if private else "public")
         cid, route_tag = f"chatcmpl-{job['id']}", f"{r.kind}:job-{job['id']}"
         if can_skip:
             deadline = time.monotonic() + wait_s
