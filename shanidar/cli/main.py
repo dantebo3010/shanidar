@@ -238,8 +238,26 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
     co.add_argument("--yes-reads", action="store_true",
                     help="with a non-local model, share file reads without asking each time")
+    bk = sub.add_parser("backup", help="on the coordinator's PC: save all its data to one file (contains secrets)")
+    bk.add_argument("--to", help="folder for the backup (default: .shanidar/backups in your home folder)")
+    bk.add_argument("--keep", type=int, metavar="N", help="then delete all but the newest N backups made by this command")
+    bk.add_argument("--data", help="the coordinator's data folder, if not the default")
+    rs = sub.add_parser("restore", help="on the coordinator's PC: bring back a backup (stop the coordinator first)")
+    rs.add_argument("archive"); rs.add_argument("--data", help="the coordinator's data folder, if not the default")
+    rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     _add_plugin_commands(sub)
     a = p.parse_args(argv)
+
+    if a.cmd in ("backup", "restore"):  # work on the data folder directly, not through the API
+        from pathlib import Path
+        from shanidar import backup
+        data = Path(a.data) if a.data else config.DATA_DIR
+        try:
+            print(backup.backup_command(data, Path(a.to) if a.to else None, a.keep) if a.cmd == "backup"
+                  else backup.restore_command(Path(a.archive), data, yes=a.yes))
+        except (backup.BackupError, OSError) as e:
+            sys.exit(f"{a.cmd} failed: {e}")
+        return
 
     if a.cmd == "worker":  # the owner controls their own machine; only `leave` contacts the coordinator
         from pathlib import Path
