@@ -222,6 +222,17 @@ def _workspace_ids(tools: list[str]) -> list[int]:
     return [int(t[10:]) for t in tools if t.startswith("workspace:") and t[10:].isdigit()]
 
 
+def sandbox_placement(run: dict, spec: dict) -> tuple[str, dict]:
+    """Where an agent's code (run_python, script plugins) may run. A run with Files stays private: trusted PCs
+    or the user's own only. Without Files it may also go to volunteers, but there only inside a VM-level
+    sandbox (requirements.isolation = "vm", spec.isolation tells the worker to use its VM runtime)."""
+    req = jobs.batch_requirements(spec)
+    if _workspace_ids(run["tools"]):
+        return "private", req
+    spec["isolation"] = "vm"
+    return "public", {**req, "isolation": "vm"}
+
+
 def available_tools(conn, user: dict) -> list[dict]:
     out = [{"id": "run_python", "name": "Run Python", "kind": "builtin",
             "description": "Runs Python code in a sandbox on a trusted computer. No internet."}]
@@ -299,8 +310,8 @@ async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id
                 return json.dumps({"error": "give the Python code to run in 'code'"}), {}
             spec = {"image": plugins.SCRIPT_IMAGE, "command": plugins.script_command(agent_code(code), None), "cpus": 1,
                     "memory_mb": 512, "gpu": False}
-            job_id = jobs.create_job(conn, user, "batch", spec, jobs.batch_requirements(spec), "private",
-                                     f"agent:{run['id']}")["id"]
+            classification, req = sandbox_placement(run, spec)
+            job_id = jobs.create_job(conn, user, "batch", spec, req, classification, f"agent:{run['id']}")["id"]
             _update_step(conn, step_id, job_id=job_id)
         j = await _wait_job(app, job_id, stop)
         return _sandbox_result(j), {"job_id": job_id, "worker_id": j.get("worker_id")}
@@ -315,8 +326,8 @@ async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id
             s = v["settings"]
             spec = {"image": plugins.SCRIPT_IMAGE, "command": plugins.script_command(v["body"], parsed),
                     "cpus": s.get("cpus", 1), "memory_mb": s.get("memory_mb", 512), "gpu": s.get("gpu", False)}
-            job = jobs.create_job(conn, user, "batch", spec, jobs.batch_requirements(spec), "private",
-                                  f"plugin:{p['slug']}@v{v['version']}")
+            classification, req = sandbox_placement(run, spec)
+            job = jobs.create_job(conn, user, "batch", spec, req, classification, f"plugin:{p['slug']}@v{v['version']}")
             with tx(conn):
                 conn.execute("INSERT INTO plugin_runs(job_id, plugin_id, version, user_id, created_at)"
                              " VALUES (?,?,?,?,?)", (job["id"], p["id"], v["version"], user["id"], now()))
@@ -344,8 +355,11 @@ def _gateway_handler(app):
 
 
 def run_is_private(run: dict) -> bool:
-    """A run that can read the user's files must keep its model calls on trusted PCs."""
-    return bool(_workspace_ids(run["tools"]))
+    """Agent MODEL calls stay on trusted PCs or the user's own, for every run (interim rule, 2026-12-12): a
+    volunteer's Ollama runs outside any sandbox, so prompts and answers would pass through the volunteer's own
+    software. Agent CODE is different: it may use volunteers, but only in a VM sandbox (sandbox_placement).
+    Revisit if model inference ever runs inside the sandbox on volunteers."""
+    return True
 
 
 async def call_model(app, user: dict, model: str, messages: list, tools: list | None,

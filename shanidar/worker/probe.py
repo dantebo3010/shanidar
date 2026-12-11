@@ -9,6 +9,7 @@ name itself:
   bench         {"cpu_score": ...}       measured speed, 1.0 = reference machine
 """
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -106,16 +107,56 @@ def model_capabilities(tags: list[dict] | None = None) -> dict[str, list[str]]:
     return out
 
 
+VM_RUNTIMES = ("runsc", "kata", "kata-runtime", "kata-qemu", "kata-fc", "kata-clh", "io.containerd.kata.v2")
+
+
+def classify_isolation(host_os: str, info: dict) -> dict:
+    """How strongly a job container is separated from this PC's own system, from `docker info` evidence only.
+
+    "vm": the container runs inside a virtual machine or a sandbox kernel, so code in it can't reach the owner's
+    own operating system even through a kernel bug. "container": plain Linux namespaces on the host kernel.
+    Never assumed: without evidence the answer is "container"."""
+    runtimes = set((info.get("Runtimes") or {}).keys())
+    ostype = (info.get("OSType") or "").lower()
+    system = info.get("OperatingSystem") or ""
+    kernel = (info.get("KernelVersion") or "").lower()
+    if host_os == "linux":
+        # Plain Docker on Linux shares the host kernel. (Inside WSL2 the "host" is the owner's own Linux
+        # environment, so a WSL2 kernel is no evidence of isolation here.) Only a sandbox runtime counts.
+        for rt in ("runsc",) + tuple(r for r in VM_RUNTIMES if r.startswith(("kata", "io.containerd.kata"))):
+            if rt in runtimes:
+                kind = "gVisor sandbox kernel" if rt == "runsc" else "Kata Containers VM"
+                return {"isolation": "vm", "isolation_detail": f"{kind} (docker runtime '{rt}')", "vm_runtime": rt}
+        return {"isolation": "container", "isolation_detail": "Docker on the host kernel (no gVisor or Kata runtime)"}
+    if host_os == "windows":
+        if ostype == "windows":  # Windows containers: only Hyper-V isolation is a VM
+            if (info.get("Isolation") or "").lower() == "hyperv":
+                return {"isolation": "vm", "isolation_detail": "Windows container with Hyper-V isolation"}
+            return {"isolation": "container", "isolation_detail": "Windows container with process isolation"}
+        if ostype == "linux":
+            if "wsl2" in kernel or "microsoft" in kernel:
+                return {"isolation": "vm", "isolation_detail": "Docker Desktop, WSL2 virtual machine"}
+            if "linuxkit" in kernel or "Docker Desktop" in system:
+                return {"isolation": "vm", "isolation_detail": "Docker Desktop, Hyper-V virtual machine"}
+        return {"isolation": "container", "isolation_detail": f"unrecognised Docker setup ({system or 'unknown'})"}
+    if host_os == "darwin" and ostype == "linux":
+        # macOS can't run Linux containers natively: Docker Desktop, Colima, OrbStack all run a Linux VM
+        return {"isolation": "vm", "isolation_detail": f"{system or 'Docker'} Linux virtual machine on macOS"}
+    return {"isolation": "container", "isolation_detail": f"unrecognised Docker setup ({system or 'unknown'})"}
+
+
 def docker_info() -> dict | None:
-    """Docker availability and whether containers can use an NVIDIA GPU. None if Docker isn't running."""
+    """Docker availability, GPU support and isolation level. None if Docker isn't running."""
     try:
-        r = subprocess.run(["docker", "info", "--format", "{{json .Runtimes}}|{{.OSType}}|{{.Architecture}}"],
-                           capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["docker", "info", "--format", "{{json .}}"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=20)
         if r.returncode != 0:
             return None
-        runtimes, ostype, darch = r.stdout.strip().split("|")
+        info = json.loads(r.stdout)
+        runtimes = info.get("Runtimes") or {}
         # Docker on macOS runs a Linux VM with no access to the Apple GPU.
-        return {"docker_gpu": "nvidia" in runtimes and os_name() != "darwin", "docker_os": ostype}
+        return {"docker_gpu": "nvidia" in runtimes and os_name() != "darwin", "docker_os": info.get("OSType"),
+                **classify_isolation(os_name(), info)}
     except Exception:
         return None
 
@@ -179,6 +220,10 @@ def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench
     if d:
         caps["runtimes"].append("docker")
         caps["docker_gpu"] = bool(d["docker_gpu"] and use_gpu)
+        caps["isolation"] = d["isolation"]                     # "vm" or "container": see docs/isolation.md
+        caps["isolation_detail"] = d["isolation_detail"]
+        if d.get("vm_runtime"):
+            caps["vm_runtime"] = d["vm_runtime"]
     if images:
         caps["images"] = images
         caps["job_types"].append("batch")

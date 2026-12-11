@@ -58,13 +58,17 @@ def test_agent_with_files_runs_only_on_trusted_pcs(env):
     c.post(f"/agents/{run['id']}/cancel", headers=alice)
 
 
-def test_agent_without_files_stays_public(env):
+def test_agent_model_calls_stay_on_trusted_pcs_even_without_files(env):
+    """Interim rule (2026-12-12): a volunteer's Ollama isn't sandboxed, so no agent's prompts go there."""
     c, admin, user, worker = env
-    alice = user("alice")
-    worker(admin, "platform-pc")
+    alice, bob = user("alice"), user("bob")
+    volunteer, _ = worker(bob, "bobs-pc")
+    trusted, _ = worker(admin, "platform-pc")
     run = start_run(c, alice, [])
     job = wait_for(lambda: queued_chat(c, alice), what="the agent's model job")
-    assert job["classification"] == "public"
+    assert job["classification"] == "private"
+    assert c.post("/worker/lease", params={"wait": 0}, headers=volunteer).status_code == 204
+    assert c.post("/worker/lease", params={"wait": 0}, headers=trusted).json()["id"] == job["id"]
     c.post(f"/agents/{run['id']}/cancel", headers=alice)
 
 

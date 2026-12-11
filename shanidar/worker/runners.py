@@ -179,7 +179,22 @@ def container_user() -> str:
     return "10001:10001"
 
 
-def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path) -> list[str]:
+def vm_runtime_args(spec: dict, ctx) -> list[str]:
+    """Extra docker flags for a job that must run in a VM-level sandbox (spec.isolation == "vm": agent code that
+    may land on a volunteer's PC). On Linux that means the gVisor/Kata runtime; Docker Desktop (Windows/macOS)
+    already runs every container in a VM. An untrusted PC without any VM sandbox refuses the job outright."""
+    if spec.get("isolation") != "vm" and (getattr(ctx, "requirements", None) or {}).get("isolation") != "vm":
+        return []
+    if getattr(ctx, "vm_runtime", None):
+        return ["--runtime", ctx.vm_runtime]
+    if getattr(ctx, "isolation", None) == "vm":
+        return []  # the whole Docker engine lives in a VM (Docker Desktop)
+    if getattr(ctx, "needs_vm_here", True):
+        raise RuntimeError("this job needs a VM sandbox and this PC has none (plain containers only)")
+    return []      # trusted PC or the owner's own: normal container rules
+
+
+def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path, extra: list[str] | None = None) -> list[str]:
     """docker run flags. Untrusted job code gets: no network, read-only root, no Linux capabilities,
     no privilege escalation, a non-root user, CPU/memory/process limits, and only its own two folders."""
     args = [
@@ -193,6 +208,7 @@ def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path) -> list[str]:
         "--memory", f"{int(spec.get('memory_mb', 1024))}m",
         "--user", container_user(),
         "-v", f"{ckpt}:/ckpt", "-v", f"{out}:/out",
+        *(extra or []),
     ]
     if spec.get("gpu"):
         args += ["--gpus", "all"]
@@ -203,6 +219,7 @@ def run_batch(spec: dict, ctx) -> dict:
     image = spec["image"]
     if image not in ALLOWED_IMAGES:
         raise PermissionError(f"image {image} is not on this worker's allowlist")
+    isolation = vm_runtime_args(spec, ctx)  # before anything is downloaded: refuse early if no VM sandbox
     ckpt, out = ctx.workdir / "ckpt", ctx.workdir / "out"
     for d in (ckpt, out):
         d.mkdir(parents=True, exist_ok=True)
@@ -216,7 +233,7 @@ def run_batch(spec: dict, ctx) -> dict:
 
     name = f"shanidar-job-{ctx.job_id}-w{ctx.worker_id}"
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # leftover from a crashed run
-    proc = subprocess.Popen(sandbox_args(name, spec, ckpt, out), stdout=subprocess.PIPE,
+    proc = subprocess.Popen(sandbox_args(name, spec, ckpt, out, isolation), stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     threading.Thread(target=lambda: [ctx.log(line.rstrip()) for line in proc.stdout], daemon=True).start()
 

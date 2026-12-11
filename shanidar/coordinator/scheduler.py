@@ -51,6 +51,11 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
         return False, "private job needs a trusted worker"
     if req.get("trusted_only") and not worker.get("trusted"):
         return False, "verification re-runs need a trusted worker"
+    # Agent code on someone else's volunteer PC only runs inside a VM-level sandbox, never in plain containers on
+    # their own kernel. Trusted PCs and the requester's own PC keep the normal container rules.
+    if (req.get("isolation") == "vm" and not (worker.get("trusted") or own_machine)
+            and caps.get("isolation") != "vm"):
+        return False, "agent code on a volunteer's PC needs a VM sandbox (this PC has none)"
     if req.get("target_worker") is not None and req["target_worker"] != worker.get("id"):
         return False, "job is for a specific machine"
     if req.get("exclude_worker") == worker.get("id"):

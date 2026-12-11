@@ -380,6 +380,10 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .pv-sha { padding: 0 var(--s5) var(--s4); font-size: 11px; overflow-wrap: anywhere; }
 .toast a { color: inherit; font-weight: 600; }
 
+.ag-saved { display: flex; gap: var(--s2); align-items: flex-start; font-size: var(--t-sm); color: var(--fg-2); }
+.ag-saved .ico { flex: none; width: 15px; height: 15px; margin-top: 2px; }
+.ag-saved.warn { color: var(--bad); background: var(--bad-bg); border-radius: var(--r-sm); padding: var(--s2) var(--s3); }
+
 /* ===== first steps (nothing available yet) ===== */
 .welcome.start { max-width: 640px; }
 .welcome.start p { max-width: 52ch; }
@@ -925,11 +929,12 @@ td.what { min-width: 10rem; }
       <section><h3>What runs on your PC</h3><ul>
         <li>AI chats and embeddings from other members, answered by the models in your Ollama.</li>
         <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access.</li>
-        <li>Only public work. Private files, agent tools and private plugin runs never go to volunteer PCs.</li></ul></section>
+        <li>Sandboxed code from agent tasks that don't use anyone's files (in a VM sandbox; nothing kept afterwards).</li>
+        <li>Only public work. Private files, and agent tasks or plugin runs that use them, never come to volunteer PCs.</li></ul></section>
       <section><h3>What we can't see</h3><ul>
         <li>Your files, browsing, apps, or anything outside the jobs your PC runs.</li>
         <li>We receive only a hardware summary (CPU, memory, GPU, system, installed models), whether the PC is free, and job results.</li>
-        <li>You can see the jobs your PC runs; that's why private work never comes to it.</li></ul></section>
+        <li>A sandbox protects your PC from the job, but it doesn't hide the job from you as the PC's owner. That's why private work never comes to volunteer PCs.</li></ul></section>
       <section><h3>Your PC comes first</h3><ul>
         <li>Choose how many CPUs, how much memory, GPU on or off, and which hours, in <code>limits.json</code>. Changes apply within seconds.</li>
         <li>When memory runs low, your PC stops taking AI jobs by itself.</li></ul></section>
@@ -1613,6 +1618,7 @@ async function renderNetwork() {
     else bits.push('<span class="faint">CPU only</span>');
     if (c.cpu_cores) bits.push(`<span class="faint">${c.cpu_cores} cores</span>`);
     if (c.os) bits.push(`<span class="faint">${esc({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', macos: 'macOS' }[String(c.os).toLowerCase()] || c.os)}</span>`);
+    if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates sandboxed jobs')}">${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'Container' : c.isolation)}</span>`); }
     const lim = limitsText(c.owner_limits);
     return bits.join(' · ') + (lim ? `<span class="lim">${esc(lim)}</span>` : ''); };
   netWorkers = ws;
@@ -1721,6 +1727,21 @@ function stepHTML(s) {
   if (s.kind === 'error') return `<li class="ag-step error"><span class="ag-ic">${ICON('x')}</span><div class="ag-body"><div class="ag-head"><b>Stopped</b><span class="faint">${esc(t)}</span></div><p class="err" style="margin:0">${esc(sentence(s.content))}</p></div></li>`;
   return `<li class="ag-step"><span class="ag-ic">${ICON('info')}</span><div class="ag-body"><div class="ag-head"><span class="muted">${esc(s.content || '')}</span><span class="faint">${esc(t)}</span></div></div></li>`;
 }
+/* What the run really saved, so an answer can't claim a file that was never written */
+function savedFiles(r) {
+  return (r.steps || []).filter(s => s.kind === 'tool' && s.tool === 'write_workspace_file' && s.state === 'done')
+    .map(s => { try { const d = JSON.parse(s.content || '{}'); return d.saved ? `${d.workspace ? d.workspace + ' / ' : ''}${d.saved}` : null; } catch { return null; } })
+    .filter(Boolean);
+}
+function savedLine(r) {
+  const saved = [...new Set(savedFiles(r))];
+  const canWrite = (r.tools || []).some(t => t.startsWith('workspace:'));
+  const said = /\b(saved|wrote|written|created)\b/i.test(r.answer || '');
+  const claims = canWrite ? said : said && /\b(sav(ed|ing)|wr(ote|itten|iting)|created?)\b[^.\n]{0,60}(\.\w{1,5}\b|\bfile)/i.test(r.answer || '');
+  if (saved.length) return `<p class="ag-saved">${ICON('save')}<span>Saved: ${saved.map(esc).join(', ')}</span></p>`;
+  if (claims) return `<p class="ag-saved warn">${ICON('info')}<span>This answer says a file was saved, but the task didn't save any. Check the steps below before relying on it.</span></p>`;
+  return canWrite ? `<p class="ag-saved">${ICON('save')}<span>No files were saved.</span></p>` : '';
+}
 async function renderAgentDetail(force) {
   const box = $('#ag-detail');
   if (!agSel) {
@@ -1746,7 +1767,7 @@ async function renderAgentDetail(force) {
       <div><div class="progress" style="margin-top:var(--s2)" role="progressbar" aria-valuemin="0" aria-valuemax="${r.max_steps}" aria-valuenow="${r.steps_used}" aria-label="Steps used">${prog}</div>
       <div class="progress-label"><span>${r.steps_used} of ${r.max_steps} steps</span><span>active <span id="ag-active">${dur(r.active_seconds)}</span></span></div></div>
     </div>
-    ${r.state === 'succeeded' && r.answer ? `<div class="ag-answer"><span class="k">Answer</span><div class="answer">${md(r.answer)}</div><div style="display:flex;flex-wrap:wrap;gap:var(--s2)"><button class="btn ghost sm" type="button" id="ag-copy">${ICON('copy')}Copy answer</button><button class="btn ghost sm" type="button" id="ag-save">${ICON('save')}Save to files</button></div></div>` : ''}
+    ${r.state === 'succeeded' && r.answer ? `<div class="ag-answer"><span class="k">Answer</span><div class="answer">${md(r.answer)}</div>${savedLine(r)}<div style="display:flex;flex-wrap:wrap;gap:var(--s2)"><button class="btn ghost sm" type="button" id="ag-copy">${ICON('copy')}Copy answer</button><button class="btn ghost sm" type="button" id="ag-save">${ICON('save')}Save to files</button></div></div>` : ''}
     ${r.state === 'failed' && r.error ? `<div class="ag-fail">${esc(sentence(r.error))}</div>` : ''}
     <div style="border-top:1px solid var(--line)">
       ${r.steps.length ? `<ol class="ag-steps">${r.steps.map(stepHTML).join('')}</ol>` : `<p class="faint" style="padding:var(--s5)">${r.state === 'running' ? 'Starting…' : 'No steps yet.'}</p>`}
@@ -1785,7 +1806,7 @@ agDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => agDlg.clos
 function syncAgModel() {
   const m = $('#ag-model').value;
   const files = $$('#ag-tools input:checked').some(x => x.value.startsWith('workspace:'));
-  $('#ag-model-help').textContent = m.startsWith('community/') ? (files ? 'Because this task can read your files, it runs only on trusted computers or your own PC, never on volunteers’ computers. Each step counts toward your free chats.' : 'Community models run on members’ computers, and each step counts toward your free chats. Don’t give this task private information.') :
+  $('#ag-model-help').textContent = m.startsWith('community/') ? (files ? 'Because this task can read your files, it runs only on trusted computers or your own PC, never on volunteers’ computers. Each step counts toward your free chats.' : 'This task’s AI runs on trusted computers or your own PC. Code it runs may use a volunteer’s VM sandbox, isolated and not kept on their PC afterwards, but a PC’s owner can still see it while it runs, so don’t include private information in code or data. Each step counts toward your free chats.') :
     m.startsWith('local/') ? 'Runs on your own PC: private, and free.' : m ? 'Runs with your own provider key; the provider bills you.' : '';
 }
 $('#ag-model').addEventListener('change', syncAgModel);

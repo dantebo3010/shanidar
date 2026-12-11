@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import subprocess
 import threading
 import time
@@ -40,6 +41,18 @@ def write_private(path: Path, text: str) -> None:
         os.chmod(path, 0o600)  # an existing file keeps its old mode with O_CREAT: tighten it too
 
 
+def remove_workdir(d: Path, tries: int = 5) -> bool:
+    """Delete a job's folder (its input, checkpoint and output). On Windows Docker Desktop can hold a bind
+    mount for a moment after the container exits, so retry briefly. True if it is gone."""
+    for i in range(tries):
+        shutil.rmtree(d, ignore_errors=True)
+        if not d.exists():
+            return True
+        time.sleep(0.2 * (i + 1))
+    print(f"[cleanup] could not delete {d} yet; it is retried when the worker next starts")
+    return False
+
+
 def paused_flag(home: Path = HOME) -> Path:
     return home / "paused"
 
@@ -47,12 +60,18 @@ def paused_flag(home: Path = HOME) -> Path:
 class JobContext:
     def __init__(self, worker: "Worker", job: dict):
         self.w, self.job_id, self.worker_id, self.attempt = worker, job["id"], worker.id, job["attempts"]
+        self.requirements = job.get("requirements") or {}
+        caps = getattr(worker, "latest_caps", None) or {}
+        self.isolation, self.vm_runtime = caps.get("isolation"), caps.get("vm_runtime")
+        # someone else's job on a PC the platform doesn't trust: agent code must stay inside a VM sandbox
+        self.needs_vm_here = not (getattr(worker, "trusted", False) or job.get("owner_job"))
         self.cpu_score = (worker.bench or {}).get("cpu_score", 1.0)
         self.workdir = worker.home / "jobs" / str(job["id"])
         self.workdir.mkdir(parents=True, exist_ok=True)
 
     def log(self, text: str) -> None:
-        print(f"   [{self.job_id}] {text}")
+        """A job log line (may be job content, e.g. a program's output): sent to the coordinator only. It is
+        never printed or written here, so nothing about the job stays on this PC (see docs/isolation.md)."""
         try:
             self.w.http.post(f"/worker/jobs/{self.job_id}/log", json={"text": text}, timeout=10)
         except Exception:
@@ -137,6 +156,7 @@ class Worker:
         cfg.update(use_gpu=self.use_gpu, job_types=self.job_types, bench=self.bench)
         write_private(cfg_path, json.dumps(cfg, indent=2))  # holds this PC's worker token
         self.id, self.token = cfg["worker_id"], cfg["token"]
+        self.trusted = bool(cfg.get("trusted"))
         self.http.headers["Authorization"] = f"Bearer {self.token}"
         # Heartbeats get their own connection pool and a short timeout: a long lease poll or a checkpoint
         # upload on self.http can't hold them up, and a slow coordinator is retried well inside the lease TTL.
@@ -272,12 +292,13 @@ class Worker:
                 print(f"   job {jid} released back to the queue ({e})")
             return
         except Exception as e:
-            print(f"   job {jid} failed: {e}")
+            print(f"   job {jid} failed: {type(e).__name__}: {str(e)[:200]}")
             self.http.post(f"/worker/jobs/{jid}/fail", json={"error": f"{type(e).__name__}: {e}",
                                                              "retryable": not isinstance(e, JobError)})
             return
         finally:
             self.current_job = None
+            remove_workdir(ctx.workdir)  # inputs, checkpoints and outputs never stay on this PC
         r = self.http.post(f"/worker/jobs/{jid}/complete", json={"result": result})
         if r.status_code == 409:
             print(f"   job {jid}: coordinator says lease was lost, result discarded")
@@ -287,7 +308,11 @@ class Worker:
 
     def cleanup_orphans(self) -> None:
         """Containers from a previous crashed run of this worker are no longer supervised (their lease
-        is gone and their checkpoints aren't uploaded): remove them."""
+        is gone and their checkpoints aren't uploaded): remove them, and any job folders left behind."""
+        jobs_dir = self.home / "jobs"
+        if jobs_dir.exists():
+            for d in jobs_dir.iterdir():
+                remove_workdir(d)
         try:
             r = subprocess.run(["docker", "ps", "-aq", "--filter", f"name=shanidar-job-.*-w{self.id}$"],
                                capture_output=True, text=True, timeout=15)

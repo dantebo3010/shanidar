@@ -103,8 +103,9 @@ def test_tool_call_then_result_then_finish(tmp_path):
     assert [s["kind"] for s in done["steps"]] == ["model", "tool", "model", "answer"]
     tool = done["steps"][1]
     assert tool["tool"] == "run_python" and tool["state"] == "done" and json.loads(tool["content"])["printed"] == "639"
-    # the sandbox job is trusted-only and runs exactly the model's code inside the plugin wrapper
-    assert seen["job"]["classification"] == "private" and repr(PRIMES) in seen["job"]["spec"]["command"][2]
+    # a run without Files: its code may use volunteers, but only in a VM sandbox; it runs exactly the model's code
+    assert seen["job"]["classification"] == "public" and seen["job"]["requirements"]["isolation"] == "vm"
+    assert seen["job"]["spec"]["isolation"] == "vm" and repr(PRIMES) in seen["job"]["spec"]["command"][2]
     # the second model call saw the tool result; tools offered were run_python + finish
     assert fake.calls[1]["messages"][-1]["role"] == "tool" and "639" in fake.calls[1]["messages"][-1]["content"]
     assert fake.calls[0]["tools"] == ["run_python", "finish"]
