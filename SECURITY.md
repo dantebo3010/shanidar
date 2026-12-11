@@ -9,7 +9,7 @@ valuable contributions you can make. Thank you for taking the time.
 
 - Preferred: GitHub's private vulnerability reporting (the **"Report a vulnerability"** button on this
   repository's **Security** tab).
-- Or email **[INSERT SECURITY CONTACT EMAIL]**.
+- Or email **peshawa65@gmail.com**.
 
 Please include what you found, the steps to reproduce it, what an attacker could do with it, and the commit
 you tested. A small proof of concept helps a lot. Don't include other people's data.
