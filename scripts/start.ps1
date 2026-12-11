@@ -10,6 +10,7 @@ $py = Join-Path $root '.venv\Scripts\python.exe'
 $logs = Join-Path $root 'data\logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 $pidFile = Join-Path $root 'data\pids.json'
+. (Join-Path $PSScriptRoot 'pidfile.ps1')   # PID + start time, so a reboot can't fool stop.ps1
 
 if (-not (Test-Path $py)) { Write-Host 'Installing dependencies (uv sync)...'; uv sync }
 if (Test-Path $pidFile) { & (Join-Path $PSScriptRoot 'stop.ps1') }
@@ -30,11 +31,11 @@ function Launch($name, [string[]]$argv) {
     $p = Start-Process $py -ArgumentList $argv -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput "$logs\$name.log" -RedirectStandardError "$logs\$name.err.log"
     Write-Host ("  {0,-12} pid {1}  logs: data\logs\{0}.log" -f $name, $p.Id)
-    return $p.Id
+    return New-PidEntry $p
 }
 
 Write-Host 'Starting coordinator...'
-$pids = @{ coordinator = (Launch 'coordinator' @('-m', 'uvicorn', 'shanidar.coordinator.app:app', '--host', '127.0.0.1', '--port', '8000')) }
+$pids = [ordered]@{ coordinator = (Launch 'coordinator' @('-m', 'uvicorn', 'shanidar.coordinator.app:app', '--host', '127.0.0.1', '--port', '8000')) }
 for ($i = 0; $i -lt 30; $i++) {
     try { Invoke-WebRequest 'http://127.0.0.1:8000/health' -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep 1 }
 }
@@ -46,7 +47,7 @@ if (-not $NoCpuWorker) {
     $pids.cpu_worker = Launch 'cpu-worker' @('-m', 'shanidar.worker.agent', '--home', 'data\cpu-worker',
                                             '--name', 'cpu-sim', '--no-gpu', '--types', 'echo,batch')
 }
-$pids | ConvertTo-Json | Set-Content $pidFile
+Save-PidFile $pidFile $pids
 
 $ts = 'C:\Program Files\Tailscale\tailscale.exe'
 $remote = $null
