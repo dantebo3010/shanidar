@@ -238,6 +238,10 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
     co.add_argument("--yes-reads", action="store_true",
                     help="with a non-local model, share file reads without asking each time")
+    ag = sub.add_parser("agents", help="your agent runs: sync = keep a copy of runs and chats on this PC")
+    ags = ag.add_subparsers(dest="acmd", required=True)
+    sy = ags.add_parser("sync", help="download your agent runs (all steps) and chats into a local folder (incremental)")
+    sy.add_argument("--to", help="folder (default: .shanidar/history in your home folder)")
     bk = sub.add_parser("backup", help="on the coordinator's PC: save all its data to one file (contains secrets)")
     bk.add_argument("--to", help="folder for the backup (default: .shanidar/backups in your home folder)")
     bk.add_argument("--keep", type=int, metavar="N", help="then delete all but the newest N backups made by this command")
@@ -278,6 +282,15 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
         return
 
     http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)
+
+    if a.cmd == "agents" and a.acmd == "sync":
+        from pathlib import Path
+        from shanidar.cli import history_cmd
+        try:
+            print(history_cmd.sync_command(http, Path(a.to) if a.to else None, source=a.url))
+        except (RuntimeError, httpx.HTTPError, OSError) as e:
+            sys.exit(f"sync failed: {e}")
+        return
 
     def call(method, path, **kw):
         r = http.request(method, path, **kw)

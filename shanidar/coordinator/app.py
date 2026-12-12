@@ -15,7 +15,7 @@ from shanidar import config
 import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
-                                  onboarding, pulls)
+                                  history, onboarding, pulls)
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -133,6 +133,7 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
     plugins.register(app)
     pulls.register(app)
     onboarding.register(app)  # join codes for volunteers, /workers/join, /worker/leave
+    history.register(app)     # /history/agents, /history/chats: a user's own copy (shanidar agents sync)
     agents.register(app)  # autonomous agents; resumes running agents after a restart
     files.register(app)   # workspaces and files on trusted storage
     return app

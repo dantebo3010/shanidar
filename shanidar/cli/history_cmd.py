@@ -1,0 +1,75 @@
+"""`shanidar agents sync`: keep your own copy of your agent runs (every step) and chats on your PC.
+
+  <dir>/agents/run-<id>.json    one file per agent run, rewritten when the run changes
+  <dir>/chats/chat-<id>.json    one file per finished chat
+  <dir>/sync-state.json         where the last sync stopped, per coordinator, so the next one is incremental
+
+Files are readable by you only (they hold your conversations). Default folder: ~/.shanidar/history.
+"""
+import json
+import os
+from pathlib import Path
+
+import httpx
+
+from shanidar.worker.agent import write_private
+
+DEFAULT_DIR = Path.home() / ".shanidar" / "history"
+STATE = "sync-state.json"
+
+
+def _save(path: Path, obj) -> None:
+    """Owner-only, and atomic: a sync that is interrupted never leaves a half-written file."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    write_private(tmp, json.dumps(obj, indent=1, ensure_ascii=False, default=str))
+    os.replace(tmp, path)
+
+
+OVERLAP_S = 60  # each sync re-reads the last minute: a change that committed a moment late is never skipped
+
+
+def _rewind(cursor: str | None) -> str | None:
+    if not cursor:
+        return None
+    t, i = cursor.split(":", 1)
+    return f"{max(0.0, float(t) - OVERLAP_S)!r}:0"
+
+
+def sync(http: httpx.Client, to: Path | None = None, source: str = "") -> dict:
+    to = Path(to or DEFAULT_DIR).expanduser()
+    for sub in ("agents", "chats"):
+        (to / sub).mkdir(parents=True, exist_ok=True, mode=0o700)
+    state_path = to / STATE
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    except ValueError:
+        state = {}  # damaged state: start over (files are rewritten, nothing is lost)
+    mine = state.setdefault(source or "default", {})
+    counts = {"agents": 0, "chats": 0}
+    for kind, path, key, name in (("agents", "/history/agents", "runs", "run"), ("chats", "/history/chats", "chats", "chat")):
+        after = _rewind(mine.get(kind))
+        while True:
+            r = http.get(path, params={k: v for k, v in {"after": after, "limit": 100}.items() if v})
+            if r.status_code >= 400:
+                raise RuntimeError(f"{path}: {r.status_code} {r.text[:200]}")
+            page = r.json()
+            for item in page[key]:
+                f = to / kind / f"{name}-{int(item['id'])}.json"
+                if not f.exists() or json.loads(f.read_text(encoding="utf-8")) != json.loads(json.dumps(item, default=str)):
+                    _save(f, item)
+                    counts[kind] += 1
+            after = page.get("next") or after
+            if page.get("next"):
+                mine[kind] = page["next"]
+                _save(state_path, state)   # after each page: an interrupted sync resumes where it stopped
+            if not page.get("more"):
+                break
+    _save(state_path, state)
+    return {"to": to, **counts}
+
+
+def sync_command(http: httpx.Client, to: Path | None, source: str) -> str:
+    r = sync(http, to, source)
+    total = len(list((r["to"] / "agents").glob("run-*.json"))), len(list((r["to"] / "chats").glob("chat-*.json")))
+    return (f"Synced to {r['to']}: {r['agents']} agent run(s) and {r['chats']} chat(s) new or changed. "
+            f"You now have {total[0]} run(s) and {total[1]} chat(s) on this PC (readable by you only).")
