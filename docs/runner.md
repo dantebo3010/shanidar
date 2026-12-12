@@ -1,0 +1,87 @@
+# Shanidar's model runner
+
+Shanidar can run open models itself, without Ollama. It uses llama.cpp's own `llama-server`: upstream builds,
+MIT-licensed, pinned to one release. Shanidar doesn't contain its own inference code. Ollama keeps working as an
+optional second engine for PCs that already have it.
+
+```
+shanidar pull gemma3:4b      # download into ~/.shanidar/models (Windows: C:\Users\<you>\.shanidar\models)
+shanidar run gemma3:4b       # chat in the terminal, on this PC only
+shanidar list                # what's downloaded
+shanidar rm gemma3:4b
+shanidar serve               # OpenAI-compatible API at http://127.0.0.1:11435/v1 (this PC only)
+```
+
+`shanidar pull --on-my-pcs MODEL` still asks your worker PCs to download a model through the coordinator.
+
+## What gets downloaded, and how it's checked
+
+- **llama-server**: build `b12809` from github.com/ggml-org/llama.cpp, the right one for this PC:
+  - Windows or Linux with an NVIDIA driver new enough: CUDA (Windows also gets the CUDA runtime archive);
+  - Apple Silicon: Metal;
+  - otherwise: CPU.
+
+  `SHANIDAR_LLAMA_BACKEND=vulkan` picks the Vulkan build (AMD/Intel GPUs on Windows/Linux). `SHANIDAR_LLAMA_SERVER`
+  points to your own build instead.
+- **Models**: GGUF files from Hugging Face. Each name maps to one repository pinned to a commit, one file per
+  role, and that file's sha256 and size (`shanidar/runner/catalog.py`).
+
+| Name | Source | Size | Can |
+| --- | --- | --- | --- |
+| `gemma3:4b` | ggml-org/gemma-3-4b-it-GGUF (Q4_K_M + vision projector) | 3.3 GB | chat, images |
+| `llama3.1:8b` | bartowski/Meta-Llama-3.1-8B-Instruct-GGUF (Q4_K_M) | 4.9 GB | chat, tools |
+| `qwen2.5-coder:7b` | Qwen/Qwen2.5-Coder-7B-Instruct-GGUF (q4_k_m) | 4.7 GB | chat, tools |
+| `smollm2:135m` | bartowski/SmolLM2-135M-Instruct-GGUF (Q8_0) | 0.1 GB | chat (tiny, for tests) |
+| `all-minilm` | second-state/All-MiniLM-L6-v2-Embedding-GGUF (Q8_0) | 25 MB | embeddings |
+
+Downloads resume after an interruption. A file whose sha256 doesn't match the pinned one is deleted, never used.
+Archives are unpacked only if nothing in them points outside their folder. Each model's licence is shown when it's
+pulled, and it's the model's own licence, not Shanidar's.
+
+## How it runs
+
+- One `llama-server` at a time, started when a model is first needed and stopped after 5 minutes unused
+  (`SHANIDAR_RUNNER_IDLE_S`). Asking for another model stops the first. That matters on 8 GB GPUs.
+- It listens on `127.0.0.1` only, on a random free port, with every layer on the GPU.
+- **Context length**: by default the largest that fits in free GPU memory next to the model. It's read from the
+  model's own shape in the GGUF header, between 2,048 and 32,768 tokens, and never more than the model was trained
+  for. `SHANIDAR_CTX=8192` fixes it.
+- Tools use the model's own chat template (`--jinja`). Images need a model with a vision projector (`gemma3:4b`).
+- Shanidar never writes prompts to disk: the server's output is discarded, and only its error lines are kept, in
+  memory.
+
+## On a worker
+
+A worker answers chat, embedding and download jobs with the runner for every model downloaded with `shanidar pull`,
+and with Ollama for models only Ollama has. `SHANIDAR_MODEL_BACKEND=ollama` or `=shanidar` forces one engine.
+The coordinator needs no change: jobs and results look the same either way.
+
+## Speed on the dev laptop
+
+RTX 3070 Laptop 8 GB, measured 2026-12-12 **on battery** (Windows "Balanced" power plan, so the GPU was power
+limited and absolute speeds are lower than when plugged in). Both engines ran under the same conditions, one at a
+time with the GPU to itself, with the same model, prompt, `temperature 0` and 256 output tokens, three runs each,
+after a warm-up.
+
+| Model | Engine | Generating | Reading a 2,700-token prompt | Load time | GPU memory |
+| --- | --- | --- | --- | --- | --- |
+| gemma3:4b (Q4_K_M) | Shanidar runner (llama.cpp b12809, CUDA 12.4) | 14.4 tok/s | ~1,000 tok/s | 20 s (first start) | 4.4 GB with a 29,952-token context |
+| gemma3:4b | Ollama 0.40.21 | 14.4 tok/s | ~930 tok/s | 11 s | 3.9 GB with its default 4,096-token context |
+| qwen2.5:7b (Q4_K_M) | Shanidar runner | 8.7 tok/s | | 10 s | 6.3 GB with a 32,768-token context |
+| qwen2.5:7b | Ollama 0.40.21 | 8.8 tok/s | | 12 s | 4.7 GB with 4,096 |
+
+Time until the first word appears, qwen2.5:7b, four fresh short questions: runner 0.17–0.38 s, Ollama 0.22–0.38 s.
+
+The two engines are the same speed. That's expected, since Ollama is built on the same llama.cpp code. The runner
+uses more GPU memory because it picks a much larger context (7–8× Ollama's default) when there's room. Set
+`SHANIDAR_CTX=4096` to match Ollama's memory use. With a very short prompt the "reading" rate isn't meaningful for
+either engine, because fixed start-up time per request dominates it (and llama-server re-uses an identical prompt
+from its cache). Ollama also reuses a cached prompt prefix between requests, which makes repeated long prompts look
+much faster.
+
+Tool calling through the runner (qwen2.5:7b, `--jinja`): asked "What's the weather in Erbil right now?" with a
+`get_weather(city)` tool, it called `get_weather({"city": "Erbil"})`. Given the tool's result it answered: *"The
+current temperature in Erbil is 31 degrees Celsius and the sky is clear."*
+
+Vision through the runner (gemma3:4b + its projector), with a half-red/half-blue test image: *"The left half of the
+image is a vibrant red, while the right half is a deep blue."*

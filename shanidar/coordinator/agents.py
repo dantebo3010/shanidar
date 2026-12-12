@@ -79,6 +79,7 @@ SYSTEM = (
     "You are an autonomous agent working for a Shanidar user. Work step by step towards the goal using the tools. "
     "Each tool call costs a step, so be efficient. Tools run in a sandbox without internet access. "
     "In run_python, print what you need or call output({...}); numpy is available. "
+    "When a task needs arithmetic on data, compute it with run_python if available instead of doing it in your head. "
     "Never make up data: use only what the tools return, and wait for a tool's result before using it. "
     "When the goal is reached, call finish with a clear, complete final answer for the user."
 )
@@ -370,8 +371,9 @@ async def call_model(app, user: dict, model: str, messages: list, tools: list | 
     fake = getattr(app.state, "agent_model", None)  # tests inject a fake model here
     if fake is not None:
         return await fake(model, messages, tools, stop)
+    worker_route = providers.route(model).kind in (providers.LOCAL, providers.COMMUNITY)
     body = {"model": model, "messages": messages, "stream": False, "temperature": 0.2, "max_tokens": MAX_TOKENS,
-            **(extra_body or {})}
+            **(NO_THINKING if worker_route else {}), **(extra_body or {})}
     if tools:
         body["tools"] = tools
     sent = False
@@ -414,6 +416,13 @@ def _messages(run: dict, steps: list[dict]) -> list[dict]:
         elif s["kind"] == "note" and (s["data"] or {}).get("nudge"):
             msgs.append({"role": "user", "content": NUDGE})
     return msgs
+
+
+EMPTY_ANSWER = "the model stopped without answering; thinking models may need more room"
+# Agent calls to Ollama models turn "thinking" off: a thinking model (qwen3, deepseek-r1) can spend the whole
+# MAX_TOKENS budget reasoning and return neither text nor a tool call. Sent only on local/community routes;
+# outside providers get the body unchanged (many reject reasoning_effort on non-reasoning models).
+NO_THINKING = {"reasoning_effort": "none"}
 
 
 NUDGE = ("That was not an answer: you wrote a tool call as text. Call a tool properly, or call finish with your "
@@ -595,7 +604,12 @@ async def loop(app, run_id: int, stop: asyncio.Event) -> None:
                           data={"nudge": True})
                 continue
             # a plain answer without calling finish: accept it as the final answer
-            answer = message["content"].strip() or "(the model stopped without an answer)"
+            answer = message["content"].strip()
+            if not answer:
+                # nothing at all: no text and no tool call (often a thinking model that used its whole budget)
+                _add_step(conn, run_id, "error", content=f"Stopped: {EMPTY_ANSWER}.")
+                _set_state(conn, run_id, "failed", error=EMPTY_ANSWER)
+                return
             _add_step(conn, run_id, "answer", content=answer)
             _set_state(conn, run_id, "succeeded", answer=answer)
             return

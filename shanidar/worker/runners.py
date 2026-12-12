@@ -64,7 +64,7 @@ class JobError(Exception):
     """The job itself can't succeed anywhere (e.g. the model doesn't support tools): don't retry it."""
 
 
-def run_chat(spec: dict, ctx) -> dict:
+def run_chat_ollama(spec: dict, ctx) -> dict:
     """Streams tokens from Ollama and forwards them to the coordinator in small batches (~150 ms).
     With `tools`, the model may answer with tool calls instead of (or as well as) text."""
     ctx.log(f"ollama chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
@@ -73,7 +73,8 @@ def run_chat(spec: dict, ctx) -> dict:
         "POST", f"{OLLAMA_URL}/api/chat",
         json={"model": spec["model"], "messages": spec["messages"], "stream": True, "keep_alive": KEEP_ALIVE,
               "options": chat_options(spec),
-              **({"tools": spec["tools"]} if spec.get("tools") else {})},
+              **({"tools": spec["tools"]} if spec.get("tools") else {}),
+              **({"think": spec["think"]} if isinstance(spec.get("think"), bool) else {})},
         timeout=httpx.Timeout(CHAT_READ_TIMEOUT, connect=5),
     ) as r:
         if r.status_code >= 400:
@@ -82,6 +83,9 @@ def run_chat(spec: dict, ctx) -> dict:
                 msg = r.json().get("error", r.text)
             except Exception:
                 msg = r.text
+            if "think" in spec and r.status_code == 400 and "thinking" in str(msg):
+                # an Ollama that rejects the think flag for this model: run it once more without the flag
+                return run_chat_ollama({k: v for k, v in spec.items() if k != "think"}, ctx)
             # 4xx from Ollama = the request itself is wrong for this model (e.g. "does not support tools")
             raise (JobError if 400 <= r.status_code < 500 else RuntimeError)(f"ollama {r.status_code}: {msg}")
         for line in r.iter_lines():
@@ -115,7 +119,7 @@ def run_chat(spec: dict, ctx) -> dict:
     }
 
 
-def run_embed(spec: dict, ctx) -> dict:
+def run_embed_ollama(spec: dict, ctx) -> dict:
     """Embeddings for a list of texts via Ollama /api/embed (one call, all inputs)."""
     ctx.log(f"ollama embed model={spec['model']} inputs={len(spec['input'])}")
     r = httpx.post(f"{OLLAMA_URL}/api/embed", json={"model": spec["model"], "input": spec["input"],
@@ -134,7 +138,7 @@ def run_embed(spec: dict, ctx) -> dict:
             "dimensions": len(vecs[0]) if vecs else 0}
 
 
-def run_pull(spec: dict, ctx) -> dict:
+def run_pull_ollama(spec: dict, ctx) -> dict:
     """Download an Ollama model onto this PC, reporting progress (bytes summed over all layers)."""
     model = spec["model"]
     ctx.log(f"ollama pull {model}")
@@ -168,6 +172,97 @@ def run_pull(spec: dict, ctx) -> dict:
     ctx.log(f"pulled {model} ({total / 2**30:.2f} GB)")
     ctx.models_changed()
     return {"model": model, "status": "success", "bytes": total}
+
+
+# ---------- Shanidar's own runner (llama.cpp) ----------
+# auto: a model downloaded with `shanidar pull` runs on the Shanidar runner, anything else on Ollama (if the
+# owner has it). "shanidar" or "ollama" forces one engine for every model.
+MODEL_BACKEND = os.environ.get("SHANIDAR_MODEL_BACKEND", "auto")
+
+
+def backend_for(model: str, pulling: bool = False) -> str:
+    from shanidar.runner import catalog, store
+    if MODEL_BACKEND in ("shanidar", "ollama"):
+        return MODEL_BACKEND
+    if pulling:
+        return "shanidar" if catalog.canonical(model) in catalog.MODELS else "ollama"
+    return "shanidar" if store.installed(model) else "ollama"
+
+
+def run_chat(spec: dict, ctx) -> dict:
+    if backend_for(spec["model"]) == "ollama":
+        return run_chat_ollama(spec, ctx)
+    from shanidar.runner import chat, engine
+    ctx.log(f"shanidar runner chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
+    pending, last = [], [time.monotonic()]
+
+    def on_text(piece):
+        pending.append(piece)
+        if time.monotonic() - last[0] > 0.15:
+            ctx.stream("".join(pending))
+            pending.clear()
+            last[0] = time.monotonic()
+
+    opts = chat_options(spec)  # the same output cap as with Ollama
+    try:
+        with engine.engine().use(spec["model"]) as url:
+            res = chat.stream_chat(url, spec["model"], {**spec, "options": opts}, on_text, ctx.should_stop,
+                                   CHAT_READ_TIMEOUT)
+    except InterruptedError:
+        raise Released("chat stopped")
+    except chat.ChatError as e:
+        raise JobError(str(e))
+    except engine.EngineError as e:
+        raise RuntimeError(str(e))
+    if pending:
+        ctx.stream("".join(pending))
+    ctx.log(f"done: {res['eval_count']} tokens in {res['total_duration_s']:.1f}s"
+            + (f" ({res['tokens_per_s']} tok/s)" if res.get("tokens_per_s") else ""))
+    return res
+
+
+def run_embed(spec: dict, ctx) -> dict:
+    if backend_for(spec["model"]) == "ollama":
+        return run_embed_ollama(spec, ctx)
+    from shanidar.runner import chat, engine
+    ctx.log(f"shanidar runner embed model={spec['model']} inputs={len(spec['input'])}")
+    try:
+        with engine.engine().use(spec["model"]) as url:
+            d = chat.embed(url, spec["model"], spec["input"])
+    except chat.ChatError as e:
+        raise JobError(str(e))
+    except engine.EngineError as e:
+        raise RuntimeError(str(e))
+    vecs = d["embeddings"]
+    if len(vecs) != len(spec["input"]):
+        raise RuntimeError(f"expected {len(spec['input'])} embeddings, got {len(vecs)}")
+    return {"model": spec["model"], "embeddings": vecs, "prompt_eval_count": d["prompt_eval_count"],
+            "dimensions": len(vecs[0]) if vecs else 0, "engine": "shanidar"}
+
+
+def run_pull(spec: dict, ctx) -> dict:
+    if backend_for(spec["model"], pulling=True) == "ollama":
+        return run_pull_ollama(spec, ctx)
+    from shanidar.runner import store
+    model = spec["model"]
+    ctx.log(f"shanidar runner pull {model}")
+    last = [0.0]
+
+    def progress(done, total):
+        if ctx.should_stop():  # the partial download is kept and resumed next time
+            raise Released("pull stopped")
+        if time.monotonic() - last[0] > 1 or done >= total:
+            ctx.progress({"status": "downloading", "completed": done, "total": total})
+            last[0] = time.monotonic()
+
+    try:
+        meta = store.pull(model, progress)
+    except store.StoreError as e:
+        raise (JobError if "not in Shanidar's model catalogue" in str(e) else RuntimeError)(str(e))
+    ctx.progress({"status": "success", "completed": meta["size"], "total": meta["size"]})
+    ctx.log(f"pulled {model} ({meta['size'] / 2**30:.2f} GB)")
+    ctx.models_changed()
+    return {"model": model, "status": "success", "bytes": meta["size"], "engine": "shanidar"}
 
 
 def container_user() -> str:

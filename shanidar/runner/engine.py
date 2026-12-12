@@ -1,0 +1,263 @@
+"""Runs models with llama.cpp's llama-server: started on demand, one model at a time, unloaded when idle.
+
+llama-server speaks the OpenAI API (chat with tools and images, embeddings), so everything above it can talk
+to it directly. We pick the context length that fits in free memory unless SHANIDAR_CTX says otherwise.
+"""
+import collections
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+from shanidar.runner import catalog, store
+
+IDLE_S = float(os.environ.get("SHANIDAR_RUNNER_IDLE_S", "300"))   # unload a model unused for this long
+START_TIMEOUT_S = float(os.environ.get("SHANIDAR_RUNNER_START_S", "300"))
+MAX_CTX = 32768
+MIN_CTX = 2048
+
+
+class EngineError(Exception):
+    pass
+
+
+# ---------- GGUF header (only the few numbers we need) ----------
+_SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+
+
+def gguf_metadata(path: Path, want: tuple[str, ...] = ()) -> dict:
+    """Key/values from a GGUF file's header. Big arrays (the vocabulary) are skipped, not loaded."""
+    out = {}
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF":
+            raise EngineError(f"{path.name} is not a GGUF file")
+        version, = struct.unpack("<I", f.read(4))
+        if version < 2:
+            raise EngineError(f"{path.name}: GGUF version {version} is too old")
+        _, n_kv = struct.unpack("<QQ", f.read(16))
+
+        def read_str():
+            n, = struct.unpack("<Q", f.read(8))
+            return f.read(n).decode("utf-8", errors="replace")
+
+        def read_val(t):
+            if t == 8:
+                return read_str()
+            if t == 9:
+                it, n = struct.unpack("<IQ", f.read(12))
+                if it == 8:
+                    for _ in range(n):
+                        k, = struct.unpack("<Q", f.read(8))
+                        f.seek(k, 1)
+                elif it in _SCALAR:
+                    f.seek(struct.calcsize(_SCALAR[it]) * n, 1)
+                else:
+                    for _ in range(n):
+                        read_val(it)
+                return None
+            fmt = _SCALAR.get(t)
+            if fmt is None:
+                raise EngineError(f"{path.name}: unknown GGUF value type {t}")
+            return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+
+        for _ in range(n_kv):
+            key = read_str()
+            t, = struct.unpack("<I", f.read(4))
+            v = read_val(t)
+            if not want or key in want or key == "general.architecture":
+                out[key] = v
+    return out
+
+
+def kv_bytes_per_token(meta: dict) -> int:
+    """Memory one token of context takes (keys + values, f16), from the model's own shape."""
+    arch = meta.get("general.architecture", "")
+    g = lambda k, d=0: meta.get(f"{arch}.{k}", d)  # noqa: E731
+    layers, heads = g("block_count"), g("attention.head_count", 1) or 1
+    head_kv = g("attention.head_count_kv", heads) or heads
+    embd = g("embedding_length")
+    k_len, v_len = g("attention.key_length", embd // heads), g("attention.value_length", embd // heads)
+    return int(layers * head_kv * (k_len + v_len) * 2)
+
+
+def free_vram_mb() -> int | None:
+    try:
+        import pynvml
+        pynvml.nvmlInit()
+        free = pynvml.nvmlDeviceGetMemoryInfo(pynvml.nvmlDeviceGetHandleByIndex(0)).free
+        pynvml.nvmlShutdown()
+        return int(free / 2**20)
+    except Exception:
+        return None
+
+
+def choose_ctx(model_bytes: int, extra_bytes: int, meta: dict, free_mb: int | None, on_gpu: bool) -> int:
+    """The largest context (multiple of 256) whose KV cache fits next to the weights, with room to spare.
+    Without a measurement it stays modest. SHANIDAR_CTX overrides everything."""
+    forced = os.environ.get("SHANIDAR_CTX")
+    if forced:
+        return int(forced)
+    trained = meta.get(f"{meta.get('general.architecture', '')}.context_length") or MAX_CTX
+    per_tok = kv_bytes_per_token(meta) or 1
+    if free_mb is None:
+        return int(min(trained, 4096 if on_gpu else 8192))
+    room = free_mb * 2**20 - model_bytes - extra_bytes - 768 * 2**20  # ~768 MB for compute buffers, display
+    ctx = room // per_tok if room > 0 else MIN_CTX
+    ctx = max(MIN_CTX, min(int(ctx), int(trained), MAX_CTX))
+    return ctx // 256 * 256
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# ---------- the engine ----------
+class Engine:
+    """One llama-server at a time. ensure(model) -> base URL; `use()` marks it busy so it isn't unloaded."""
+
+    def __init__(self, backend: str | None = None, idle_s: float = IDLE_S):
+        self.backend, self.idle_s = backend, idle_s
+        self.proc: subprocess.Popen | None = None
+        self.model: str | None = None
+        self.url: str | None = None
+        self.ctx: int | None = None
+        self.last_used, self.busy = 0.0, 0
+        self.lock = threading.RLock()
+        self.errors: collections.deque[str] = collections.deque(maxlen=40)  # last stderr lines (never prompts)
+        self._watch = threading.Thread(target=self._idle_loop, daemon=True)
+        self._watch.start()
+
+    # -- lifecycle --
+    def ensure(self, model: str) -> str:
+        name = catalog.canonical(model)
+        with self.lock:
+            if self.model == name and self.proc and self.proc.poll() is None:
+                self.last_used = time.monotonic()
+                return self.url
+            self.stop()
+            self._start(name)
+            return self.url
+
+    def _start(self, name: str) -> None:
+        meta = store.installed(name)
+        if not meta:
+            raise EngineError(f"{name} is not downloaded on this PC (shanidar pull {name})")
+        d = store.model_path(name)
+        model_file = next(d / f["path"] for f in meta["files"] if f["role"] == "model")
+        mmproj = next((d / f["path"] for f in meta["files"] if f["role"] == "mmproj"), None)
+        own = os.environ.get("SHANIDAR_LLAMA_SERVER")  # your own llama-server build (or a test double)
+        exe = Path(own) if own else store.server_binary(self.backend)
+        on_gpu = (self.backend or store.pick_backend()) in ("cuda", "metal", "vulkan")
+        hdr = gguf_metadata(model_file)
+        ctx = choose_ctx(model_file.stat().st_size, mmproj.stat().st_size if mmproj else 0, hdr,
+                         free_vram_mb() if on_gpu else None, on_gpu)
+        port = _free_port()
+        cmd = [sys.executable, str(exe)] if exe.suffix == ".py" else [str(exe)]
+        args = [*cmd, "-m", str(model_file), "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx),
+                "-np", "1",          # one request at a time: the whole context is for it
+                "--jinja",           # the model's own chat template: tool calls work as the model expects
+                "--no-webui"]
+        if on_gpu:
+            args += ["-ngl", "999"]  # every layer on the GPU
+        if mmproj:
+            args += ["--mmproj", str(mmproj)]
+        if "embedding" in meta["caps"]:
+            args += ["--embeddings"]
+        self.errors.clear()
+        # stdout is discarded and stderr is only kept in memory (errors to report): no prompt is ever written
+        # to disk by us. llama-server logs request metadata, not message content, at its default level.
+        self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                     encoding="utf-8", errors="replace", cwd=str(exe.parent),
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        threading.Thread(target=self._drain, args=(self.proc,), daemon=True).start()
+        self.model, self.url, self.ctx = name, f"http://127.0.0.1:{port}", ctx
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                err = "\n".join(list(self.errors)[-8:])
+                self.proc, self.model = None, None
+                raise EngineError(f"llama-server stopped while loading {name}:\n{err}")
+            try:
+                if httpx.get(f"{self.url}/health", timeout=2).status_code == 200:
+                    self.last_used = time.monotonic()
+                    return
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.25)
+        self.stop()
+        raise EngineError(f"{name} did not load within {START_TIMEOUT_S:.0f}s")
+
+    def _drain(self, proc) -> None:
+        for line in proc.stderr:
+            line = line.rstrip()
+            if any(w in line.lower() for w in ("error", "failed", "out of memory", "unable")):
+                self.errors.append(line[:300])
+
+    def stop(self) -> None:
+        with self.lock:
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(5)
+            self.proc, self.model, self.url, self.ctx = None, None, None, None
+
+    def _idle_loop(self) -> None:
+        while True:
+            time.sleep(5)
+            self.unload_if_idle()
+
+    def unload_if_idle(self) -> bool:
+        """Free the GPU/RAM when the model hasn't been used for idle_s (never while a request is running)."""
+        with self.lock:
+            if (self.proc and self.busy == 0 and self.idle_s > 0
+                    and time.monotonic() - self.last_used > self.idle_s):
+                self.stop()
+                return True
+        return False
+
+    # -- use --
+    def use(self, model: str):
+        """with engine.use(model) as url: ...  (kept loaded while in use)"""
+        engine = self
+
+        class _Use:
+            def __enter__(self_):
+                with engine.lock:
+                    url = engine.ensure(model)
+                    engine.busy += 1
+                return url
+
+            def __exit__(self_, *exc):
+                with engine.lock:
+                    engine.busy -= 1
+                    engine.last_used = time.monotonic()
+                return False
+        return _Use()
+
+    def status(self) -> dict:
+        return {"model": self.model, "ctx": self.ctx, "url": self.url,
+                "running": bool(self.proc and self.proc.poll() is None)}
+
+
+_ENGINE: Engine | None = None
+_ENGINE_LOCK = threading.Lock()
+
+
+def engine() -> Engine:
+    """The process-wide engine (one model at a time across everything in this process)."""
+    global _ENGINE
+    with _ENGINE_LOCK:
+        if _ENGINE is None:
+            _ENGINE = Engine()
+        return _ENGINE

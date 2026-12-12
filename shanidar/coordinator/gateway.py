@@ -646,6 +646,8 @@ def register(app: FastAPI) -> None:
                                        "model such as gemma3, llava or qwen2.5vl, or a provider model.")
             req["needs_vision"] = True
         spec = {"model": r.model, "messages": ollama_messages, **({"options": options} if options else {})}
+        if body.get("reasoning_effort") == "none" or body.get("think") is False:
+            spec["think"] = False  # thinking off (OpenAI's reasoning_effort "none", or Ollama's own think=false)
         tools = body.get("tools")
         if tools and body.get("tool_choice") != "none":
             spec["tools"] = tools  # Ollama takes the OpenAI function-tool schema as-is

@@ -894,8 +894,8 @@ td.what { min-width: 10rem; }
     <div class="dlg-head"><div><h2 id="ag-title">New task</h2><p>Describe what you want done. The agent works on its own and stops when it has an answer or reaches its limits.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="dlg-body">
       <label class="field full"><span>Task</span><textarea id="ag-goal" rows="4" placeholder="Compute the first 20 prime numbers with Python and tell me their sum."></textarea></label>
-      <label class="field full"><span>Model</span><select id="ag-model"></select><small id="ag-model-help">Pick a model that supports tools, such as llama3.1:8b or qwen2.5.</small></label>
-      <div class="field full"><span>Tools it may use</span><div id="ag-tools" style="display:grid;gap:var(--s2)"></div><small>Code and plugins run in a sandbox on trusted computers, with no internet access.</small></div>
+      <label class="field full"><span>Model</span><select id="ag-model"></select><small id="ag-model-help">Pick a model that supports tools, such as qwen2.5:7b or llama3.1:8b.</small></label>
+      <div class="field full"><span>Tools it may use</span><div id="ag-tools" style="display:grid;gap:var(--s2)"></div><small>Code and plugins run in a sandbox on trusted computers, with no internet access.</small><small id="ag-py-hint" hidden>Working with numbers in your data? Tick Run Python so the agent calculates them instead of guessing.</small></div>
       <label class="field"><span>Max steps</span><input id="ag-steps" type="number" min="1" max="50" value="15" inputmode="numeric"><small>Each model call is one step.</small></label>
       <label class="field"><span>Time limit (minutes)</span><input id="ag-minutes" type="number" min="1" max="120" value="20" inputmode="numeric"></label>
       <p class="err full" id="ag-err" role="alert"></p>
@@ -1808,6 +1808,8 @@ function syncAgModel() {
   const files = $$('#ag-tools input:checked').some(x => x.value.startsWith('workspace:'));
   $('#ag-model-help').textContent = m.startsWith('community/') ? (files ? 'Because this task can read your files, it runs only on trusted computers or your own PC, never on volunteers’ computers. Each step counts toward your free chats.' : 'This task’s AI runs on trusted computers or your own PC. Code it runs may use a volunteer’s VM sandbox, isolated and not kept on their PC afterwards, but a PC’s owner can still see it while it runs, so don’t include private information in code or data. Each step counts toward your free chats.') :
     m.startsWith('local/') ? 'Runs on your own PC: private, and free.' : m ? 'Runs with your own provider key; the provider bills you.' : '';
+  const py = $('#ag-tools input[value="run_python"]');
+  $('#ag-py-hint').hidden = !py || py.checked;
 }
 $('#ag-model').addEventListener('change', syncAgModel);
 $('#ag-tools').addEventListener('change', syncAgModel);
@@ -1821,13 +1823,13 @@ async function openAgentDialog() {
   const order = ['local', 'community', 'other'];
   $('#ag-model').innerHTML = order.map(g => { const ids = ms.filter(id => g === 'other' ? !/^(local|community)\//.test(id) : id.startsWith(g + '/'));
     return ids.length ? `<optgroup label="${esc(groups[g] || 'Providers')}">${ids.map(id => `<option value="${esc(id)}">${esc(id)}</option>`).join('')}</optgroup>` : ''; }).join('') || '<option value="">No models available</option>';
-  const pref = store.get('shanidar_agent_model') || ['local/llama3.1:8b', 'community/llama3.1:8b'].find(id => ms.includes(id)) || ms.find(id => /llama3\.1|qwen2\.5/.test(id));
+  const pref = store.get('shanidar_agent_model') || ['local/qwen2.5:7b', 'community/qwen2.5:7b', 'local/llama3.1:8b', 'community/llama3.1:8b'].find(id => ms.includes(id)) || ms.find(id => /llama3\.1|qwen2\.5/.test(id));
   if (pref && ms.includes(pref)) $('#ag-model').value = pref;
-  syncAgModel();
   $('#ag-model').disabled = !ms.length;
   $('#ag-submit').disabled = !ms.length;
   if (!ms.length) $('#ag-model-help').textContent = 'No model is available to you yet. Share your PC or add an API key in Connections, then come back. Community models appear here when a community computer with one is online.';
   $('#ag-tools').innerHTML = tools.map(t => `<label class="tool-check"><input type="checkbox" value="${esc(t.id)}" ${t.id === 'run_python' ? 'checked' : ''}><span><b style="font-weight:500">${esc(t.name)}</b>${t.kind === 'prompt' || t.kind === 'script' ? ` <span class="chip">${esc(t.kind)}</span>` : ''}<small>${esc(t.description || '')}</small></span></label>`).join('');
+  if (ms.length) syncAgModel();
   agDlg.showModal(); setTimeout(() => $('#ag-goal').focus(), 30);
 }
 $('#ag-new').onclick = () => openAgentDialog();

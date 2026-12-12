@@ -196,6 +196,29 @@ def benchmark(seconds: float = 2.0) -> dict:
     return {"cpu_mb_s": round(mb_s), "cpu_score": round(mb_s / REFERENCE_MB_S, 3), "measured_at": int(time.time())}
 
 
+def runner_caps(caps: dict) -> None:
+    """Add what Shanidar's own runner offers: the models downloaded with `shanidar pull` (and their abilities
+    from the catalogue). A PC without Ollama can still answer chats this way."""
+    try:
+        from shanidar.runner import catalog, store
+        if (store.host_key(), store.pick_backend(driver=None)) not in catalog.LLAMA_BUILDS:
+            return
+        mine = store.list_models()
+    except Exception:
+        return
+    if os.environ.get("SHANIDAR_MODEL_BACKEND") == "ollama":
+        return
+    names = [m["name"] for m in mine]
+    caps["models"] = sorted(set(caps.get("models") or []) | set(names))
+    mc = caps.setdefault("model_caps", {})
+    for m in mine:
+        mc[m["name"]] = list(m["caps"])   # the runner is what answers for these (see runners.backend_for)
+    for t in ("chat", "embed", "pull"):
+        if t not in caps["job_types"]:
+            caps["job_types"].append(t)
+    caps["runtimes"].append("shanidar-runner")
+
+
 def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench: dict | None = None) -> dict:
     caps = {
         "os": os_name(),
@@ -214,6 +237,7 @@ def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench
         caps["model_caps"] = model_capabilities(tags)  # e.g. which models can see images or call tools
         caps["job_types"] += ["chat", "embed", "pull"]  # pull: the owner can ask this PC to download a model
         caps["runtimes"].append("ollama")
+    runner_caps(caps)
     from shanidar.worker.runners import ALLOWED_IMAGES
     d = docker_info()
     images = docker_images(ALLOWED_IMAGES) if d else None

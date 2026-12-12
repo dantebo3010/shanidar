@@ -199,9 +199,17 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     fset = fbs.add_parser("set"); fset.add_argument("model"); fset.add_argument("fallback", nargs="+")
     fset.add_argument("--allow-less-private", action="store_true"); fset.add_argument("--wait", type=float)
     fclr = fbs.add_parser("clear"); fclr.add_argument("model")
-    pu = sub.add_parser("pull", help="download an Ollama model onto your own PC(s)")
-    pu.add_argument("model"); pu.add_argument("--worker", type=int, action="append", help="worker id (repeatable)")
-    pu.add_argument("--wait", action="store_true", help="show progress until done")
+    pu = sub.add_parser("pull", help="download a model onto this PC (Shanidar runner); --on-my-pcs: onto your workers")
+    pu.add_argument("model")
+    pu.add_argument("--on-my-pcs", action="store_true", help="ask your worker PCs to download it instead (via the coordinator)")
+    pu.add_argument("--worker", type=int, action="append", help="with --on-my-pcs: only this worker id (repeatable)")
+    pu.add_argument("--wait", action="store_true", help="with --on-my-pcs: show progress until done")
+    rn = sub.add_parser("run", help="chat with a downloaded model in the terminal, on this PC only")
+    rn.add_argument("model")
+    sub.add_parser("list", help="models downloaded on this PC (Shanidar runner)")
+    rmp = sub.add_parser("rm", help="delete a downloaded model from this PC"); rmp.add_argument("model")
+    sv = sub.add_parser("serve", help="OpenAI-compatible API for this PC's models at http://127.0.0.1:11435/v1")
+    sv.add_argument("--port", type=int, default=11435)
     sub.add_parser("pulls", help="your recent model downloads")
     sub.add_parser("models", help="every model you can use right now")
     cn = sub.add_parser("connect", help="add your own API key for a provider (openai, anthropic, google, ...)")
@@ -251,6 +259,28 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     _add_plugin_commands(sub)
     a = p.parse_args(argv)
+
+    local_pull = a.cmd == "pull" and not (a.on_my_pcs or a.worker)
+    if local_pull or a.cmd in ("run", "list", "rm", "serve"):  # this PC's own models: no coordinator needed
+        from shanidar.runner import cli as runner_cli
+        from shanidar.runner.store import StoreError
+        from shanidar.runner.engine import EngineError
+        try:
+            if a.cmd == "pull":
+                print(runner_cli.pull(a.model))
+            elif a.cmd == "run":
+                runner_cli.run(a.model)
+            elif a.cmd == "list":
+                print(runner_cli.list_models())
+            elif a.cmd == "rm":
+                print(runner_cli.rm(a.model))
+            else:
+                runner_cli.serve(a.port)
+        except (StoreError, EngineError, OSError) as e:
+            sys.exit(f"{a.cmd} failed: {e}")
+        except KeyboardInterrupt:
+            print()
+        return
 
     if a.cmd in ("backup", "restore"):  # work on the data folder directly, not through the API
         from pathlib import Path
