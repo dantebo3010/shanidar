@@ -219,6 +219,22 @@ def runner_caps(caps: dict) -> None:
     caps["runtimes"].append("shanidar-runner")
 
 
+def sandbox_caps(caps: dict) -> None:
+    """The sandboxed engine (how a volunteer's PC may answer other people's AI jobs): only with a VM-level
+    sandbox and the pinned image already downloaded. It can run the models downloaded with `shanidar pull`."""
+    if caps.get("isolation") != "vm":
+        return
+    try:
+        from shanidar.runner import sandbox, store
+        backend = sandbox.backend_for(caps)
+        if not sandbox.image_present(sandbox.IMAGES[backend]):
+            return
+        models = [m["name"] for m in store.list_models()]
+    except Exception:
+        return
+    caps["sandbox_engine"] = {"backend": backend, "models": models}
+
+
 def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench: dict | None = None) -> dict:
     caps = {
         "os": os_name(),
@@ -251,6 +267,7 @@ def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench
     if images:
         caps["images"] = images
         caps["job_types"].append("batch")
+    sandbox_caps(caps)
     if bench:
         caps["bench"] = bench
     if job_types is not None:

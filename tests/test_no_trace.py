@@ -100,7 +100,8 @@ def test_chat_job_leaves_nothing_on_the_pc(tmp_path, monkeypatch, capsys):
     home = tmp_path / "h"
     home.mkdir()
     w = make_worker(home)
-    w.run_job({"id": 42, "type": "chat", "attempts": 1, "requirements": {},
+    # the owner's own chat (someone else's would go to the sandboxed engine: see test_sandbox.py)
+    w.run_job({"id": 42, "type": "chat", "attempts": 1, "requirements": {}, "owner_job": True,
                "spec": {"model": "m", "messages": [{"role": "user", "content": f"tell me about {SECRET}"}]}})
     printed = capsys.readouterr()
     assert SECRET not in printed.out + printed.err and traces(home) == []

@@ -12,7 +12,7 @@ from shanidar.coordinator import agents
 from shanidar.coordinator.app import create_app
 from tests.test_agents import FakeModel, headers, make_app, tool_call, wait_for
 
-CAPS = {"job_types": ["chat"], "models": ["gemma3:4b"], "vram_gb": 8, "ram_gb": 16, "gpu_name": "RTX"}
+CAPS = {"job_types": ["chat"], "models": ["gemma3:4b"], "vram_gb": 8, "ram_gb": 16, "gpu_name": "RTX", "isolation": "vm", "sandbox_engine": {"backend": "cpu", "models": ["gemma3:4b"]}}  # volunteers answer others' AI jobs only in a sandboxed engine
 
 
 @pytest.fixture

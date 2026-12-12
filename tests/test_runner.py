@@ -388,3 +388,14 @@ def test_cli_list_and_rm(capsys):
     assert "smollm2:135m" in capsys.readouterr().out
     cli.main(["rm", "smollm2:135m"])
     assert "removed" in capsys.readouterr().out and not store.installed("smollm2:135m")
+
+
+def test_warm_up_uses_the_engine_that_will_answer(fake_server, monkeypatch):
+    e, _ = fake_server
+    install("gemma3:4b", caps=("completion", "vision"), mmproj=True, model_file="gemma.gguf")
+    ollama_calls = []
+    monkeypatch.setattr(runners.httpx, "post", lambda *a, **kw: ollama_calls.append(a))
+    runners.warm_up("gemma3:4b")
+    assert e.model == "gemma3:4b" and ollama_calls == []                          # loaded once, on the runner
+    runners.warm_up("hermes3:8b")                                                  # only Ollama has this one
+    assert ollama_calls and "11434" in ollama_calls[0][0]

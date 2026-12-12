@@ -113,9 +113,11 @@ def serving(user_id: int | None, private: bool = False) -> tuple[str, tuple]:
 def community_has_model(conn, model: str, job_type: str = "chat", user_id: int | None = None,
                         private: bool = False) -> bool:
     cond, args = serving(user_id, private)
-    for r in conn.execute(f"SELECT caps FROM workers WHERE {cond}", args):
+    for r in conn.execute(f"SELECT caps, trusted, owner_user_id FROM workers WHERE {cond}", args):
         caps = json.loads(r["caps"])
-        if job_type in caps.get("job_types", []) and scheduler.has_model(caps, model):
+        own = user_id is not None and r["owner_user_id"] == user_id
+        # the same rule the scheduler applies, so a request is never queued for a PC that may not take it
+        if job_type in caps.get("job_types", []) and scheduler.can_answer(job_type, model, caps, bool(r["trusted"]), own):
             return True
     return False
 

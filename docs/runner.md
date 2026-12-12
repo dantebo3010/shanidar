@@ -85,3 +85,38 @@ current temperature in Erbil is 31 degrees Celsius and the sky is clear."*
 
 Vision through the runner (gemma3:4b + its projector), with a half-red/half-blue test image: *"The left half of the
 image is a vibrant red, while the right half is a deep blue."*
+
+## The sandboxed engine (volunteers' PCs)
+
+A volunteer's PC answers **other people's** chat and embedding jobs only with the sandboxed engine. That's
+llama-server in a Docker container, using the official llama.cpp server image of the stable `v1.1.0` release,
+pinned by digest. (The native runner uses build `b12809`, one build after `v1.1.0`; upstream publishes container
+images for releases, not for every build.) The PC owner's own jobs, and trusted PCs, use the normal runner.
+
+- It only starts on a PC with a **VM-level sandbox** (isolation `vm`, see `docs/isolation.md`). On Linux it uses the
+  gVisor or Kata runtime.
+- The model folder is mounted **read-only**, and it's the only thing of the PC the container sees.
+- It has a read-only system, no Linux capabilities, no privilege escalation, a non-root user, and memory, CPU and
+  process limits (the owner's limits file applies).
+- **No network** except one port published on `127.0.0.1`, which only the worker uses. The container sits on its own
+  Docker network (`shanidar-llm`) with outbound NAT and container-to-container traffic switched off. Before first
+  use the worker **checks** that a container on that network can't reach the internet, and refuses to start if it
+  can.
+- **No logs**: Docker's log driver is `none`, and the container is removed when it stops.
+- Only models downloaded with `shanidar pull` can run there; models only Ollama has are never offered to others.
+
+Setting it up on a volunteer's PC (the image is large, so it's the owner's choice):
+
+```
+shanidar sandbox status      # isolation level, and whether the image is downloaded
+shanidar sandbox pull        # download the pinned image
+shanidar sandbox check       # prove the sandbox network has no internet
+```
+
+Honest limits:
+- It protects the volunteer's PC from the job and keeps nothing on it afterwards. It does **not** hide the job from
+  the PC's owner while it runs.
+- GPUs: NVIDIA only, using the CUDA image, which needs Docker GPU support. **AMD GPUs on Windows and all Macs run
+  CPU-only in the sandbox**, so slowly. GPU + gVisor needs gVisor's GPU proxy, and Kata runs CPU-only.
+- When a sandboxed model fails to load there are no logs to show (by design). Run the same model with `shanidar run`
+  to see the error.

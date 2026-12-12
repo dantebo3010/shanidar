@@ -28,6 +28,16 @@ MODEL_JOB_TYPES = ("chat", "embed")
 WORKING_STATES = ("online", "low_memory")
 
 
+def can_answer(job_type: str, model: str, caps: dict, trusted: bool, own_pc: bool) -> bool:
+    """Can this PC answer a model job (chat/embed) with `model`? On a volunteer's PC (not trusted, not the
+    requester's own) only its sandboxed engine may answer someone else's AI job: llama-server in a container
+    inside a VM sandbox, the model mounted read-only, no network. So the model must be one that engine has."""
+    if job_type not in MODEL_JOB_TYPES or trusted or own_pc:
+        return has_model(caps, model)
+    sb = caps.get("sandbox_engine") or {}
+    return caps.get("isolation") == "vm" and model_key(model) in {model_key(m) for m in sb.get("models") or []}
+
+
 def owners_job(job: dict, worker: dict) -> bool:
     return job.get("user_id") is not None and job.get("user_id") == worker.get("owner_user_id")
 
@@ -80,6 +90,8 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     model = req.get("model")
     if model and not has_model(caps, model):
         return False, f"model {model} not available"
+    if model and not can_answer(job["type"], model, caps, bool(worker.get("trusted")), own_machine):
+        return False, "a volunteer's PC answers other people's AI jobs only in its sandboxed engine"
     if req.get("needs_vision") and not model_can(caps, model, "vision"):
         return False, f"{model} on this machine can't see images"
     image = req.get("image")

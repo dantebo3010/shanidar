@@ -63,6 +63,8 @@ class JobContext:
         self.requirements = job.get("requirements") or {}
         caps = getattr(worker, "latest_caps", None) or {}
         self.isolation, self.vm_runtime = caps.get("isolation"), caps.get("vm_runtime")
+        self.caps = caps                                   # the sandboxed engine reads isolation / GPU support
+        self.limits = worker.limits() if hasattr(worker, "limits") else None
         # someone else's job on a PC the platform doesn't trust: agent code must stay inside a VM sandbox
         self.needs_vm_here = not (getattr(worker, "trusted", False) or job.get("owner_job"))
         self.cpu_score = (worker.bench or {}).get("cpu_score", 1.0)

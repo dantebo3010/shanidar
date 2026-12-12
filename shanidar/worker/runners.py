@@ -41,8 +41,16 @@ class Released(Exception):
 
 
 def warm_up(model: str) -> None:
-    """Load a model into VRAM ahead of the first job (an empty generate request only loads it)."""
-    try:
+    """Load a model into VRAM ahead of the first job, on the engine that will answer for it (loading it on the
+    other one too would keep two copies in memory)."""
+    if backend_for(model) == "shanidar":
+        try:
+            from shanidar.runner import engine
+            engine.engine().ensure(model)
+        except Exception as e:
+            print(f"[warm-up] {model}: {e}")
+        return
+    try:  # Ollama: an empty generate request only loads the model
         httpx.post(f"{OLLAMA_URL}/api/generate", json={"model": model, "keep_alive": KEEP_ALIVE},
                    timeout=httpx.Timeout(600, connect=5))
     except Exception as e:
@@ -189,11 +197,28 @@ def backend_for(model: str, pulling: bool = False) -> str:
     return "shanidar" if store.installed(model) else "ollama"
 
 
+def sandboxed(ctx) -> bool:
+    """Someone else's AI job on a PC the platform doesn't trust: only the sandboxed engine may answer it."""
+    return bool(getattr(ctx, "needs_vm_here", False))
+
+
+def model_engine(ctx):
+    """The engine for this job. Using one stops the other, so only one model is ever in memory."""
+    from shanidar.runner import engine, sandbox
+    if sandboxed(ctx):
+        engine.engine().stop()
+        return sandbox.sandbox(getattr(ctx, "caps", None) or {}, getattr(ctx, "limits", None)), "sandbox"
+    if sandbox._SANDBOX is not None:
+        sandbox._SANDBOX.stop()
+    return engine.engine(), "shanidar"
+
+
 def run_chat(spec: dict, ctx) -> dict:
-    if backend_for(spec["model"]) == "ollama":
+    if backend_for(spec["model"]) == "ollama" and not sandboxed(ctx):
         return run_chat_ollama(spec, ctx)
     from shanidar.runner import chat, engine
-    ctx.log(f"shanidar runner chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
+    eng, where = model_engine(ctx)
+    ctx.log(f"{where} chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
     pending, last = [], [time.monotonic()]
 
     def on_text(piece):
@@ -205,9 +230,10 @@ def run_chat(spec: dict, ctx) -> dict:
 
     opts = chat_options(spec)  # the same output cap as with Ollama
     try:
-        with engine.engine().use(spec["model"]) as url:
+        with eng.use(spec["model"]) as url:
             res = chat.stream_chat(url, spec["model"], {**spec, "options": opts}, on_text, ctx.should_stop,
                                    CHAT_READ_TIMEOUT)
+        res["engine"] = where
     except InterruptedError:
         raise Released("chat stopped")
     except chat.ChatError as e:
@@ -222,12 +248,13 @@ def run_chat(spec: dict, ctx) -> dict:
 
 
 def run_embed(spec: dict, ctx) -> dict:
-    if backend_for(spec["model"]) == "ollama":
+    if backend_for(spec["model"]) == "ollama" and not sandboxed(ctx):
         return run_embed_ollama(spec, ctx)
     from shanidar.runner import chat, engine
-    ctx.log(f"shanidar runner embed model={spec['model']} inputs={len(spec['input'])}")
+    eng, where = model_engine(ctx)
+    ctx.log(f"{where} embed model={spec['model']} inputs={len(spec['input'])}")
     try:
-        with engine.engine().use(spec["model"]) as url:
+        with eng.use(spec["model"]) as url:
             d = chat.embed(url, spec["model"], spec["input"])
     except chat.ChatError as e:
         raise JobError(str(e))
@@ -237,7 +264,7 @@ def run_embed(spec: dict, ctx) -> dict:
     if len(vecs) != len(spec["input"]):
         raise RuntimeError(f"expected {len(spec['input'])} embeddings, got {len(vecs)}")
     return {"model": spec["model"], "embeddings": vecs, "prompt_eval_count": d["prompt_eval_count"],
-            "dimensions": len(vecs[0]) if vecs else 0, "engine": "shanidar"}
+            "dimensions": len(vecs[0]) if vecs else 0, "engine": where}
 
 
 def run_pull(spec: dict, ctx) -> dict:

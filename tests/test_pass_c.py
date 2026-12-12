@@ -9,7 +9,8 @@ from shanidar.coordinator.app import create_app
 
 BATCH = {"image": "shanidar/py-numpy:1", "command": ["python", "/app/train.py"], "cpus": 2, "memory_mb": 512}
 CAPS = {"job_types": ["echo", "chat", "batch"], "models": ["gemma3:4b"], "images": ["shanidar/py-numpy:1"],
-        "vram_gb": 8, "ram_gb": 16, "cpu_cores": 8, "gpu_name": "RTX"}
+        "vram_gb": 8, "ram_gb": 16, "cpu_cores": 8, "gpu_name": "RTX",
+        "isolation": "vm", "sandbox_engine": {"backend": "cpu", "models": ["gemma3:4b"]}}  # volunteers: sandboxed only
 RESULT = {"final_test_acc": 0.615, "history": [{"epoch": 1, "test_acc": 0.36}], "normalized_seconds": 10}
 
 

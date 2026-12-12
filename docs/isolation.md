@@ -46,7 +46,8 @@ only its own two empty folders, and only images the PC's owner allows.
 | Agent **model calls** (any agent run, for now) | yes | **never**: a volunteer's model software runs outside any sandbox |
 | Agent **code** (Run Python, script plugins) from runs without Files | yes, normal rules | only in a **VM sandbox** |
 | Other private work | yes | never |
-| Community chat and public jobs | yes | yes (containers for code) |
+| Community chat and embeddings (other people's AI jobs) | yes | only in the **sandboxed engine** (VM sandbox, no network, model read-only) |
+| Other public jobs (code) | yes | yes (containers; agent code only in a VM sandbox) |
 
 ## Nothing is kept on the volunteer's PC
 

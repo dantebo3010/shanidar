@@ -208,6 +208,9 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     rn.add_argument("model")
     sub.add_parser("list", help="models downloaded on this PC (Shanidar runner)")
     rmp = sub.add_parser("rm", help="delete a downloaded model from this PC"); rmp.add_argument("model")
+    sb = sub.add_parser("sandbox", help="the sandboxed engine volunteers use for other people's AI jobs")
+    sb.add_argument("action", choices=["status", "pull", "check"],
+                    help="status | pull (download the pinned image) | check (network isolation test)")
     sv = sub.add_parser("serve", help="OpenAI-compatible API for this PC's models at http://127.0.0.1:11435/v1")
     sv.add_argument("--port", type=int, default=11435)
     sub.add_parser("pulls", help="your recent model downloads")
@@ -259,6 +262,29 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     rs.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     _add_plugin_commands(sub)
     a = p.parse_args(argv)
+
+    if a.cmd == "sandbox":
+        from shanidar.runner import sandbox
+        from shanidar.worker import probe
+        d = probe.docker_info()
+        if d is None:
+            sys.exit("Docker isn't running: the sandboxed engine needs Docker (with a VM-level sandbox).")
+        backend = sandbox.backend_for(d)
+        image = sandbox.IMAGES[backend]
+        try:
+            if a.action == "pull":
+                print(f"downloading {image} (this is large) …")
+                sandbox.pull_image(backend)
+            if a.action == "check":
+                sandbox.ensure_network()
+                print("network isolation:", "OK, no internet from the sandbox" if sandbox.egress_blocked(
+                    image, ["--runtime", d["vm_runtime"]] if d.get("vm_runtime") else []) else "FAILED: it can reach the internet")
+        except sandbox.SandboxError as e:
+            sys.exit(f"sandbox {a.action} failed: {e}")
+        print(f"isolation: {d['isolation']} ({d['isolation_detail']})\nengine: {backend}, image "
+              f"{'downloaded' if sandbox.image_present(image) else 'not downloaded (shanidar sandbox pull)'}"
+              + ("" if d["isolation"] == "vm" else "\nThis PC can't answer other people's AI jobs: it has no VM-level sandbox."))
+        return
 
     local_pull = a.cmd == "pull" and not (a.on_my_pcs or a.worker)
     if local_pull or a.cmd in ("run", "list", "rm", "serve"):  # this PC's own models: no coordinator needed
