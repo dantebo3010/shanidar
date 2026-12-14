@@ -15,7 +15,7 @@ from shanidar import config
 import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
-                                  history, onboarding, pulls)
+                                  history, onboarding, pilot, pulls)
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -30,6 +30,10 @@ class NewUser(BaseModel):
 class Credentials(BaseModel):
     name: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$")
     password: str = Field(min_length=8, max_length=200)
+
+
+class Signup(Credentials):
+    invite: str | None = Field(None, max_length=40, description="a pilot invite code, if you have one")
 
 
 class SetPassword(BaseModel):
@@ -134,6 +138,7 @@ def create_app(data_dir: Path | None = None, sweep: bool = True) -> FastAPI:
     pulls.register(app)
     onboarding.register(app)  # join codes for volunteers, /workers/join, /worker/leave
     history.register(app)     # /history/agents, /history/chats: a user's own copy (shanidar agents sync)
+    pilot.register(app)       # /admin/invites, /admin/stats: pilot invites and aggregate numbers
     agents.register(app)  # autonomous agents; resumes running agents after a restart
     files.register(app)   # workspaces and files on trusted storage
     return app
@@ -193,15 +198,20 @@ def _routes(app: FastAPI) -> None:
     failed_logins: dict[str, list[float]] = {}
 
     @app.post("/auth/signup")
-    def signup(body: Credentials, conn=Depends(db)):
-        if not config.OPEN_SIGNUP:
-            raise HTTPException(403, "sign-up is closed; ask the admin for an account")
+    def signup(body: Signup, request: Request, conn=Depends(db)):
+        """Open sign-up, or with a pilot invite (which also works when open sign-up is closed, and tags the
+        account with the pilot's name for its aggregate numbers)."""
+        if body.invite:
+            pilot._ready(request.app.state)
+        if not config.OPEN_SIGNUP and not (body.invite and pilot.invite_valid(conn, body.invite)):
+            raise HTTPException(403, "sign-up is closed; ask the admin for an account or an invite code")
         with tx(conn):
             if conn.execute("SELECT 1 FROM users WHERE name = ? COLLATE NOCASE", (body.name,)).fetchone():
                 raise HTTPException(409, "that name is taken")
             u, _ = auth.create_user(conn, body.name, password=body.password)
+            tag = pilot.redeem(conn, body.invite, u["id"]) if body.invite else None  # 403 rolls the account back
             key = auth.issue_key(conn, u["id"], "signup")
-        return {"id": u["id"], "name": u["name"], "api_key": key}
+        return {"id": u["id"], "name": u["name"], "api_key": key, **({"pilot": tag} if tag else {})}
 
     @app.post("/auth/login")
     def login(body: Credentials, conn=Depends(db)):
@@ -375,8 +385,10 @@ def _routes(app: FastAPI) -> None:
         return {"worker_id": cur.lastrowid, "token": token, "trusted": bool(trusted)}
 
     @app.post("/worker/heartbeat")
-    def heartbeat(body: Heartbeat, w=Depends(auth.current_worker), conn=Depends(db)):
+    def heartbeat(body: Heartbeat, request: Request, w=Depends(auth.current_worker), conn=Depends(db)):
         state = worker_state(body.paused, body.low_memory)
+        pilot._ready(request.app.state)
+        pilot.record_online(conn, w["id"], now())   # one row per PC per online hour (aggregate stats only)
         if state != w["state"] and "low_memory" in (state, w["state"]):
             log_event(conn, "low_memory" if state == "low_memory" else "memory_ok", None, w["id"],
                       (body.memory_note or "")[:200])

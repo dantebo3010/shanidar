@@ -57,6 +57,10 @@ def init(conn) -> None:
     have = {r["name"] for r in conn.execute("PRAGMA table_info(workers)")}
     if "join_code_id" not in have:
         conn.execute("ALTER TABLE workers ADD COLUMN join_code_id INTEGER REFERENCES join_codes(id)")
+    if "pilot" not in {r["name"] for r in conn.execute("PRAGMA table_info(join_codes)")}:
+        conn.execute("ALTER TABLE join_codes ADD COLUMN pilot TEXT")   # counts PCs per pilot (aggregate stats)
+    if "pilot" not in {r["name"] for r in conn.execute("PRAGMA table_info(users)")}:
+        conn.execute("ALTER TABLE users ADD COLUMN pilot TEXT")
 
 
 def code_status(c: dict, t: float) -> str:
@@ -73,6 +77,7 @@ class NewJoinCode(BaseModel):
     uses: int = Field(1, ge=1, le=1000, description="how many PCs may join with it")
     expires_in_hours: float = Field(72, gt=0, le=24 * 90)
     note: str | None = Field(None, max_length=200, description="who it is for, e.g. 'Lab PCs, room 3'")
+    pilot: str | None = Field(None, max_length=60, pattern=r"^[\w .\-]+$", description="count these PCs in a pilot")
 
 
 class Join(BaseModel):
@@ -159,12 +164,13 @@ def register(app: FastAPI) -> None:
         code, t = new_code(), now()
         with tx(conn):
             cur = conn.execute(
-                "INSERT INTO join_codes(code_hash, created_by, note, max_uses, expires_at, created_at)"
-                " VALUES (?,?,?,?,?,?)",
-                (auth.hash_token(code), user["id"], body.note, body.uses, t + body.expires_in_hours * 3600, t))
+                "INSERT INTO join_codes(code_hash, created_by, note, max_uses, expires_at, created_at, pilot)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (auth.hash_token(code), user["id"], body.note, body.uses, t + body.expires_in_hours * 3600, t,
+                 body.pilot))
             log_event(conn, "join_code_created", None, None, f"code {cur.lastrowid}: {body.uses} use(s)")
         return {"id": cur.lastrowid, "code": code, "uses": body.uses, "expires_at": t + body.expires_in_hours * 3600,
-                "note": body.note, "shown_once": True}
+                "note": body.note, "pilot": body.pilot, "shown_once": True}
 
     @app.get("/admin/join-codes")
     def list_codes(user=Depends(admin), conn=Depends(db)):
@@ -206,8 +212,8 @@ def register(app: FastAPI) -> None:
             if owner is None:
                 name = _unique_user_name(conn, body.name)
                 api_key = auth.new_token("sk")
-                cur = conn.execute("INSERT INTO users(name, api_key_hash, is_admin, created_at) VALUES (?,?,0,?)",
-                                   (name, auth.hash_token(api_key), t))
+                cur = conn.execute("INSERT INTO users(name, api_key_hash, is_admin, created_at, pilot) VALUES (?,?,0,?,?)",
+                                   (name, auth.hash_token(api_key), t, c["pilot"]))  # a pilot's volunteers count in it
                 owner = {"id": cur.lastrowid, "name": name}
             cur = conn.execute(
                 "INSERT INTO workers(owner_user_id, name, token_hash, trusted, caps, last_seen, created_at, join_code_id)"

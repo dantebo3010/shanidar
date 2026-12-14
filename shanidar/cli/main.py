@@ -250,6 +250,18 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
     co.add_argument("--yes-reads", action="store_true",
                     help="with a non-local model, share file reads without asking each time")
+    ad = sub.add_parser("admin", help="admins: pilot invites, volunteer join codes, aggregate numbers")
+    ads = ad.add_subparsers(dest="admcmd", required=True)
+    inv = ads.add_parser("invite", help="N one-time sign-up codes that tag new accounts with a pilot name")
+    inv.add_argument("--count", type=int, required=True); inv.add_argument("--pilot", required=True)
+    inv.add_argument("--note"); inv.add_argument("--days", type=float, default=30, help="valid for (default 30)")
+    jc = ads.add_parser("join-code", help="a code for volunteer PCs to join (optionally counted in a pilot)")
+    jc.add_argument("--uses", type=int, default=1); jc.add_argument("--pilot"); jc.add_argument("--note")
+    jc.add_argument("--hours", type=float, default=72)
+    st = ads.add_parser("stats", help="aggregate numbers (counts only: no content, no names)")
+    st.add_argument("--since", help="date like 2026-12-01 (default: the last 30 days)")
+    st.add_argument("--pilot"); st.add_argument("--include-admin", action="store_true")
+    st.add_argument("--json", action="store_true")
     ag = sub.add_parser("agents", help="your agent runs: sync = keep a copy of runs and chats on this PC")
     ags = ag.add_subparsers(dest="acmd", required=True)
     sy = ags.add_parser("sync", help="download your agent runs (all steps) and chats into a local folder (incremental)")
@@ -349,15 +361,6 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
 
     http = client or httpx.Client(base_url=a.url, headers={"Authorization": f"Bearer {_key(a)}"}, timeout=30)
 
-    if a.cmd == "agents" and a.acmd == "sync":
-        from pathlib import Path
-        from shanidar.cli import history_cmd
-        try:
-            print(history_cmd.sync_command(http, Path(a.to) if a.to else None, source=a.url))
-        except (RuntimeError, httpx.HTTPError, OSError) as e:
-            sys.exit(f"sync failed: {e}")
-        return
-
     def call(method, path, **kw):
         r = http.request(method, path, **kw)
         if r.status_code >= 400:
@@ -367,6 +370,56 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                 detail = r.text
             sys.exit(f"{r.status_code}: {detail}")
         return r.json()
+
+    if a.cmd == "admin":
+        if a.admcmd == "invite":
+            r = call("POST", "/admin/invites", json={"count": a.count, "pilot": a.pilot, "note": a.note,
+                                                    "expires_in_days": a.days})
+            print(f"{len(r['codes'])} invite code(s) for pilot '{r['pilot']}' (each works once; shown only now):")
+            print("\n".join(r["codes"]))
+            print(f"\nPeople sign up on the web page with one of these codes, or: POST {a.url}/auth/signup "
+                  '{"name": ..., "password": ..., "invite": "<code>"}')
+        elif a.admcmd == "join-code":
+            r = call("POST", "/admin/join-codes", json={"uses": a.uses, "pilot": a.pilot, "note": a.note,
+                                                       "expires_in_hours": a.hours})
+            print(f"join code (shown only now): {r['code']}  - {r['uses']} PC(s)"
+                  + (f", pilot '{r['pilot']}'" if r.get("pilot") else "")
+                  + f"\nInstall guide for volunteers: {a.url}/install/guide.md")
+        else:
+            params = {k: v for k, v in {"since": a.since, "pilot": a.pilot,
+                                        "include_admin": "true" if a.include_admin else None}.items() if v}
+            s = call("GET", "/admin/stats", params=params)
+            if a.json:
+                _print(s)
+            else:
+                w, p, ai, v, r = s["window"], s["people"], s["ai"], s["volunteers"], s["reliability"]
+                pct = ai["where_percent"]
+                fmt = lambda x: "-" if x is None else f"{x}%"  # noqa: E731
+                print(f"{'Pilot ' + repr(s['pilot']) if s['pilot'] else 'Everyone'}, {w['since'][:10]} to {w['until'][:10]} "
+                      f"({w['days']} days){'' if s['include_admin'] else ', admin accounts left out'}\n"
+                      f"  People      {p['accounts']} accounts ({p['new_accounts']} new), {p['active_users']} active\n"
+                      f"  AI          {ai['ai_requests']} requests ({ai['chats_answered']} chats answered), "
+                      f"{ai['embedding_requests']} embedding requests, {ai['agent_runs']} agent runs "
+                      f"({ai['agent_runs_succeeded']} succeeded)\n"
+                      f"  Where       own PC {ai['where']['local']} ({fmt(pct['local'])}), community "
+                      f"{ai['where']['community']} ({fmt(pct['community'])}), providers {ai['where']['provider']} "
+                      f"({fmt(pct['provider'])})\n"
+                      f"  Volunteers  {v['pcs']} PCs ({v['pcs_joined']} joined in this window), {v['pcs_online_now']} "
+                      f"online now, {v['pcs_with_ai_sandbox']} with the AI sandbox, {v['online_hours']} online-hours\n"
+                      f"  Recovery    {r['jobs_moved_after_pc_failure']} of {r['jobs']} jobs moved after a PC failed "
+                      f"({r['of_which_succeeded']} then succeeded); {r['jobs_handed_back_by_owner']} handed back by "
+                      f"owners ({r['of_which_succeeded_elsewhere']} finished elsewhere)\n"
+                      "Counts only: no message text, no names. Definitions: shanidar admin stats --json")
+        return
+
+    if a.cmd == "agents" and a.acmd == "sync":
+        from pathlib import Path
+        from shanidar.cli import history_cmd
+        try:
+            print(history_cmd.sync_command(http, Path(a.to) if a.to else None, source=a.url))
+        except (RuntimeError, httpx.HTTPError, OSError) as e:
+            sys.exit(f"sync failed: {e}")
+        return
 
     if a.cmd == "plugins":
         _plugins(a, http, call)
