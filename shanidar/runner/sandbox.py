@@ -31,6 +31,8 @@ IMAGES = {
     "cpu": "ghcr.io/ggml-org/llama.cpp:server-v1.1.0@sha256:ce3817b50dae557848c3a5b7df6264f25b08792c9fc39d35b4e67e1d19b15b20",
     "cuda": "ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.0@sha256:207146b5b2f008987416fe51ea6e16a1cefb3d5385742ed03223f0f25fec09a2",
 }
+# download sizes (compressed, linux/amd64; the CPU image is also native arm64 for Apple Silicon), for asking first
+IMAGE_MB = {"cpu": 282, "cuda": 2515}
 NETWORK = "shanidar-llm"
 NETWORK_OPTS = ["-o", "com.docker.network.bridge.enable_ip_masquerade=false",   # no way out to the internet
                 "-o", "com.docker.network.bridge.enable_icc=false"]              # no talking to other containers
@@ -87,6 +89,36 @@ def egress_blocked(image: str, runtime: list[str]) -> bool:
     if r.returncode != 0 and "OPEN" not in r.stdout:
         raise SandboxError(f"could not run the network check: {(r.stderr or '').strip()[:200]}")
     return "OPEN" not in r.stdout
+
+
+def readiness(docker: dict | None, models: list[str], trusted: bool = False, image_check=None) -> dict:
+    """Can this PC answer AI jobs from OTHER people, and if not, exactly what is missing (in order)."""
+    image_check = image_check or image_present
+    out = {"ready": False, "missing": None, "trusted": trusted, "models": models, "backend": None, "image_mb": None,
+           "isolation": (docker or {}).get("isolation"), "isolation_detail": (docker or {}).get("isolation_detail")}
+    if trusted:
+        out.update(ready=bool(models) or None, reason="this PC is trusted by the platform: it answers others' AI "
+                   "jobs with its normal engine" + ("" if models else " (download a model: shanidar pull gemma3:4b)"))
+        return out
+    if docker is None:
+        out.update(missing="docker", reason="Docker isn't running, and AI jobs from others only run in a sandboxed container")
+        return out
+    if docker.get("isolation") != "vm":
+        out.update(missing="vm", reason="this PC has no VM-level sandbox (plain containers only). On Linux install "
+                   "gVisor (runsc) or Kata Containers; Docker Desktop on Windows/macOS has one built in")
+        return out
+    backend = backend_for(docker)
+    out.update(backend=backend, image_mb=IMAGE_MB[backend])
+    if not image_check(IMAGES[backend]):
+        out.update(missing="image", reason=f"the AI sandbox isn't downloaded yet: shanidar sandbox pull "
+                                           f"(about {IMAGE_MB[backend] / 1024:.1f} GB)")
+        return out
+    if not models:
+        out.update(missing="model", reason="no model downloaded for the sandbox yet: shanidar pull gemma3:4b (3.3 GB)")
+        return out
+    out.update(ready=True, reason=f"ready: answers others' AI jobs in a {'GPU' if backend == 'cuda' else 'CPU-only'} "
+                                  f"sandbox with {', '.join(models)}")
+    return out
 
 
 def _free_port() -> int:

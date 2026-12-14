@@ -211,6 +211,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     sb = sub.add_parser("sandbox", help="the sandboxed engine volunteers use for other people's AI jobs")
     sb.add_argument("action", choices=["status", "pull", "check"],
                     help="status | pull (download the pinned image) | check (network isolation test)")
+    sb.add_argument("--json", action="store_true", help="status: machine-readable (used by the installers)")
     sv = sub.add_parser("serve", help="OpenAI-compatible API for this PC's models at http://127.0.0.1:11435/v1")
     sv.add_argument("--port", type=int, default=11435)
     sub.add_parser("pulls", help="your recent model downloads")
@@ -264,28 +265,37 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     a = p.parse_args(argv)
 
     if a.cmd == "sandbox":
-        from shanidar.runner import sandbox
+        import json as _json
+        from shanidar.runner import sandbox, store as rstore
         from shanidar.worker import probe
+        from shanidar.cli.worker_cmd import _settings
+        from shanidar.worker.agent import HOME
         d = probe.docker_info()
-        if d is None:
-            sys.exit("Docker isn't running: the sandboxed engine needs Docker (with a VM-level sandbox).")
-        backend = sandbox.backend_for(d)
-        image = sandbox.IMAGES[backend]
+        state = sandbox.readiness(d, [m["name"] for m in rstore.list_models()], bool(_settings(HOME).get("trusted")))
         try:
             if a.action == "pull":
-                print(f"downloading {image} (this is large) …")
+                if not d or d.get("isolation") != "vm":
+                    sys.exit(f"not downloading: {state['reason']}")
+                backend = sandbox.backend_for(d)
+                print(f"downloading the AI sandbox ({backend}, about {sandbox.IMAGE_MB[backend] / 1024:.1f} GB) …")
                 sandbox.pull_image(backend)
-            if a.action == "check":
+                state = sandbox.readiness(d, state["models"], state["trusted"])
+            elif a.action == "check":
+                if not d:
+                    sys.exit(state["reason"])
+                image = sandbox.IMAGES[sandbox.backend_for(d)]
                 sandbox.ensure_network()
-                print("network isolation:", "OK, no internet from the sandbox" if sandbox.egress_blocked(
-                    image, ["--runtime", d["vm_runtime"]] if d.get("vm_runtime") else []) else "FAILED: it can reach the internet")
+                ok = sandbox.egress_blocked(image, ["--runtime", d["vm_runtime"]] if d.get("vm_runtime") else [])
+                print("network isolation:", "OK, the sandbox can't reach the internet" if ok else "FAILED: it can reach the internet")
         except sandbox.SandboxError as e:
             sys.exit(f"sandbox {a.action} failed: {e}")
-        print(f"isolation: {d['isolation']} ({d['isolation_detail']})\nengine: {backend}, image "
-              f"{'downloaded' if sandbox.image_present(image) else 'not downloaded (shanidar sandbox pull)'}"
-              + ("" if d["isolation"] == "vm" else "\nThis PC can't answer other people's AI jobs: it has no VM-level sandbox."))
+        if a.json:
+            print(_json.dumps(state))
+        else:
+            print(f"AI jobs from others: {'yes' if state['ready'] else 'not yet'}: {state['reason']}")
+            if state.get("isolation"):
+                print(f"isolation: {state['isolation']} ({state['isolation_detail']})")
         return
-
     local_pull = a.cmd == "pull" and not (a.on_my_pcs or a.worker)
     if local_pull or a.cmd in ("run", "list", "rm", "serve"):  # this PC's own models: no coordinator needed
         from shanidar.runner import cli as runner_cli

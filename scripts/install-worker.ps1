@@ -15,7 +15,8 @@ param(
     [string]$Source = '',   # default: <Url>/install/shanidar.zip, the exact code the coordinator runs
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Shanidar'),
     [string]$ApiKey = $env:SHANIDAR_API_KEY,   # optional: add this PC to an account you already have
-    [string]$WorkerHome = (Join-Path $env:USERPROFILE '.shanidar\worker')   # this PC's worker settings
+    [string]$WorkerHome = (Join-Path $env:USERPROFILE '.shanidar\worker'),   # this PC's worker settings
+    [ValidateSet('ask', 'yes', 'no')][string]$Sandbox = 'ask'   # download the AI sandbox? (asked, never silent)
 )
 $ErrorActionPreference = 'Stop'
 
@@ -69,10 +70,41 @@ $start = Join-Path $InstallDir 'start-worker.cmd'
 Set-Content -Encoding ascii $start "@echo off`r`n`"$py`" -m shanidar.worker.agent --url $Url --home ""$home_"" --auto-pause`r`n"
 $cli = Join-Path $venv 'Scripts\shanidar.exe'
 
+# 5. The AI sandbox: other people's AI jobs only ever run inside it ------------------------------------------
+$state = $null
+try { $state = (& $cli sandbox status --json 2>$null) | ConvertFrom-Json } catch { }
+Say ''
+if ($state -and $state.missing -eq 'image') {
+    $gb = '{0:N1}' -f ($state.image_mb / 1024)
+    Say "AI jobs from other people run on this PC only inside an AI sandbox: llama.cpp in a locked container in" 'Cyan'
+    Say "Docker's virtual machine, with no network and the model read-only. Nothing is kept afterwards." 'Cyan'
+    Say "It needs a one-time download of about $gb GB ($($state.backend) version). Without it this PC still helps with" 'Cyan'
+    Say "other work, but takes no AI chats from others." 'Cyan'
+    $answer = $Sandbox
+    if ($answer -eq 'ask') {
+        if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+            $answer = if ((Read-Host "Download the AI sandbox now (about $gb GB)? [y/N]") -match '^(y|yes)$') { 'yes' } else { 'no' }
+        } else { $answer = 'no' }
+    }
+    if ($answer -eq 'yes') {
+        & $cli sandbox pull
+        if ($LASTEXITCODE -eq 0) { & $cli sandbox check }
+    } else {
+        Say "Skipped. You can do it any time: `"$cli`" sandbox pull" 'Yellow'
+    }
+} elseif ($state -and $state.missing -eq 'vm') {
+    Say "This PC takes no AI jobs from other people: $($state.reason)." 'Yellow'
+} elseif ($state -and $state.missing -eq 'docker') {
+    Say "To take AI jobs from other people later, start Docker Desktop and run: `"$cli`" sandbox pull" 'Yellow'
+}
+if ($state -and -not $state.models) {
+    Say "To answer AI questions, download a model, e.g.: `"$cli`" pull gemma3:4b   (3.3 GB)" 'Yellow'
+}
+
 Say ''
 Say 'Done. This PC has joined as a volunteer.' 'Green'
 Say "  Start sharing:   $start      (keep that window open; close it to stop)"
 Say "  Your limits:     $home_\limits.json   (CPUs, RAM, GPU on/off, hours - edits apply within seconds)"
-Say "  Status / pause:  `"$cli`" worker status --home `"$home_`"     (also: pause, resume)"
+Say "  Status / pause:  `"$cli`" worker status --home `"$home_`"     (also: pause, resume; says if it takes AI jobs)"
 Say "  Leave for good:  `"$cli`" worker leave --home `"$home_`"      (deregisters this PC and deletes its local data)"
 Say "  What runs here and what we can see: $($Url.TrimEnd('/'))/install/guide.md"

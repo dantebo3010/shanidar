@@ -16,6 +16,7 @@ SOURCE=""   # default: <url>/install/shanidar.zip, the exact code the coordinato
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/shanidar"
 API_KEY="${SHANIDAR_API_KEY:-}"
 WHOME="$HOME/.shanidar/worker"   # this PC's worker settings
+SANDBOX="ask"                    # download the AI sandbox? ask | yes | no (never silent)
 while [ $# -gt 0 ]; do
   case "$1" in
     --url) URL="$2"; shift 2 ;;
@@ -25,6 +26,7 @@ while [ $# -gt 0 ]; do
     --install-dir) INSTALL_DIR="$2"; shift 2 ;;
     --api-key) API_KEY="$2"; shift 2 ;;
     --worker-home) WHOME="$2"; shift 2 ;;
+    --sandbox) SANDBOX="$2"; shift 2 ;;
     -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -86,10 +88,48 @@ START="$INSTALL_DIR/start-worker.sh"
 printf '#!/usr/bin/env bash\nexec "%s" -m shanidar.worker.agent --url "%s" --home "%s" --auto-pause\n' "$PY" "$URL" "$WHOME" > "$START"
 chmod +x "$START"
 
+# 5. The AI sandbox: other people's AI jobs only ever run inside it ---------------------------------------
+CLI="$VENV/bin/shanidar"
+STATE="$("$CLI" sandbox status --json 2>/dev/null || true)"
+field() { printf '%s' "$STATE" | "$PY" -c "import json,sys
+try: v = json.load(sys.stdin).get('$1')
+except Exception: v = None
+print('' if v is None else (len(v) if isinstance(v, list) else v))"; }
+MISSING="$(field missing)"; MB="$(field image_mb)"; BACKEND="$(field backend)"; NMODELS="$(field models)"
+say ""
+if [ "$MISSING" = "image" ]; then
+  GB="$("$PY" -c "print(f'{int(\"$MB\") / 1024:.1f}')")"
+  say "AI jobs from other people run on this PC only inside an AI sandbox: llama.cpp in a locked container in a"
+  say "VM-level sandbox, with no network and the model read-only. Nothing is kept afterwards."
+  say "It needs a one-time download of about $GB GB ($BACKEND version). Without it this PC still helps with other"
+  say "work, but takes no AI chats from others."
+  ANSWER="$SANDBOX"
+  if [ "$ANSWER" = "ask" ]; then
+    ANSWER="no"
+    if [ -t 0 ]; then
+      printf 'Download the AI sandbox now (about %s GB)? [y/N] ' "$GB"; read -r REPLY || REPLY=""
+      case "$REPLY" in y|Y|yes|YES) ANSWER="yes" ;; esac
+    fi
+  fi
+  if [ "$ANSWER" = "yes" ]; then
+    "$CLI" sandbox pull && "$CLI" sandbox check
+  else
+    say "Skipped. You can do it any time: $CLI sandbox pull"
+  fi
+elif [ "$MISSING" = "vm" ]; then
+  say "This PC takes no AI jobs from other people: it has no VM-level sandbox (plain Docker containers only)."
+  say "Installing gVisor (runsc) or Kata Containers for Docker gives it one; run '$CLI sandbox status' afterwards."
+elif [ "$MISSING" = "docker" ]; then
+  say "To take AI jobs from other people later, start Docker and run: $CLI sandbox pull"
+fi
+if [ -n "$STATE" ] && [ "$NMODELS" = "0" ]; then
+  say "To answer AI questions, download a model, e.g.: $CLI pull gemma3:4b   (3.3 GB)"
+fi
+
 say ""
 say "Done. This PC has joined as a volunteer."
 say "  Start sharing:   $START        (Ctrl+C stops it)"
 say "  Your limits:     $WHOME/limits.json  (CPUs, RAM, GPU on/off, hours - edits apply within seconds)"
-say "  Status / pause:  $VENV/bin/shanidar worker status --home \"$WHOME\"   (also: pause, resume)"
+say "  Status / pause:  $VENV/bin/shanidar worker status --home \"$WHOME\"   (also: pause, resume; says if it takes AI jobs)"
 say "  Leave for good:  $VENV/bin/shanidar worker leave --home \"$WHOME\"    (deregisters this PC and deletes its local data)"
 say "  What runs here and what we can see: ${URL%/}/install/guide.md"

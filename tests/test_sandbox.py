@@ -236,3 +236,47 @@ def test_gateway_and_scheduler_agree_about_volunteers(tmp_path):
         r = c.post("/v1/chat/completions", headers=bob, json={"model": "community/hermes3:8b",
                                                                "messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 404                     # in Ollama only: no sandbox can answer it
+
+
+# ---- "can this PC take AI jobs from others?" ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("docker,models,trusted,image,missing,ready", [
+    (None, ["gemma3:4b"], False, True, "docker", False),
+    ({"isolation": "container"}, ["gemma3:4b"], False, True, "vm", False),
+    ({"isolation": "vm", "docker_gpu": True}, ["gemma3:4b"], False, False, "image", False),
+    ({"isolation": "vm"}, [], False, True, "model", False),
+    ({"isolation": "vm"}, ["gemma3:4b"], False, True, None, True),
+    (None, ["gemma3:4b"], True, False, None, True),                 # trusted PCs use their normal engine
+])
+def test_readiness_names_what_is_missing(docker, models, trusted, image, missing, ready):
+    r = sandbox.readiness(docker, models, trusted, image_check=lambda _: image)
+    assert r["missing"] == missing and bool(r["ready"]) == ready and r["reason"]
+    if missing == "image":
+        assert r["image_mb"] == sandbox.IMAGE_MB["cuda"] and "2.5 GB" in r["reason"] and "sandbox pull" in r["reason"]
+
+
+def test_worker_status_says_whether_it_takes_ai_jobs(tmp_path, monkeypatch):
+    from shanidar.cli import worker_cmd
+    (tmp_path / "worker.json").write_text(json.dumps({"url": "http://c", "worker_id": 1, "token": "t", "user": "ali"}))
+    monkeypatch.setattr(sandbox, "image_present", lambda _: False)
+    out = worker_cmd.status(tmp_path, docker={"isolation": "vm", "docker_gpu": False})
+    assert "AI jobs from others: no - the AI sandbox isn't downloaded yet: shanidar sandbox pull (about 0.3 GB)" in out
+    out = worker_cmd.status(tmp_path, docker={"isolation": "container"})
+    assert "AI jobs from others: no - this PC has no VM-level sandbox" in out
+    monkeypatch.setattr(sandbox, "image_present", lambda _: True)
+    install("gemma3:4b")
+    assert "AI jobs from others: yes - ready" in worker_cmd.status(tmp_path, docker={"isolation": "vm"})
+
+
+def test_sandbox_status_json_for_the_installers(monkeypatch, capsys, tmp_path):
+    from shanidar.cli import main as cli
+    from shanidar.worker import agent
+    monkeypatch.setattr(agent, "HOME", tmp_path)                       # a volunteer, not this (trusted) laptop
+    monkeypatch.setattr(probe, "docker_info", lambda: {"isolation": "vm", "isolation_detail": "WSL2", "docker_gpu": True})
+    monkeypatch.setattr(sandbox, "image_present", lambda _: False)
+    cli.main(["sandbox", "status", "--json"])
+    state = json.loads(capsys.readouterr().out)
+    assert state["missing"] == "image" and state["image_mb"] == 2515 and state["backend"] == "cuda"
+    monkeypatch.setattr(probe, "docker_info", lambda: {"isolation": "container", "isolation_detail": "host"})
+    with pytest.raises(SystemExit, match="not downloading"):
+        cli.main(["sandbox", "pull"])                                  # never downloads where it can't be used

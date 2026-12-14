@@ -85,7 +85,7 @@ The installer prints the exact path; on Windows it's `...\Shanidar\venv\Scripts\
 
 | Command | What it does |
 | --- | --- |
-| `shanidar worker status` | Shows whether you're sharing, why not (paused, outside your hours, low memory), and your limits. |
+| `shanidar worker status` | Shows whether you're sharing, why not (paused, outside your hours, low memory), your limits, and whether your PC takes AI jobs from others (and what's missing if not). |
 | `shanidar worker pause` | Stop taking new work right now. A running job saves its progress and goes back to the queue. |
 | `shanidar worker resume` | Start sharing again. |
 | `shanidar worker leave` | Leave for good. Your PC is removed from the group, its jobs go back to the queue, and its local files (settings, job folders, saved key) are deleted. Your account stays, so you can rejoin later with a new code. |
@@ -95,13 +95,41 @@ The installer prints the exact path; on Windows it's `...\Shanidar\venv\Scripts\
 
 ## What runs on your PC
 
-- **AI questions** (chat, embeddings) from other members, answered by the AI models **you** installed with
-  Ollama. Nobody can install models on your PC except you.
+- **AI questions** (chat, embeddings) from other members, but **only inside the AI sandbox** (below), with a
+  model you downloaded yourself (`shanidar pull`). Other people's questions never go to your own Ollama or
+  your own Shanidar runner. Nobody can install models on your PC except you.
 - **Calculations** in a locked **Docker sandbox**, only from images your PC allows (by default just the
   project's own numerical image). The sandbox has **no network access**, can't see your files (only an
   empty folder of its own), has no administrator rights, and is capped to your CPU and memory limits.
 - **Never** private or sensitive work. Your PC joins as an *untrusted volunteer*: work marked private never
   goes to volunteer PCs, and some results are re-checked on trusted machines.
+
+## The AI sandbox (to answer other people's AI questions)
+
+Other members' AI questions run on your PC **only** inside the AI sandbox:
+- llama.cpp in a locked container, inside the virtual machine Docker Desktop runs on Windows and Mac (on Linux,
+  inside gVisor or Kata);
+- **no network** except one connection from Shanidar on your own PC, and this is checked before first use;
+- the model folder is visible to it **read-only**, and nothing else of your PC is;
+- no logs, and **nothing is kept** afterwards.
+
+It's a one-time download, and you're always asked first; it's never downloaded silently:
+
+| Your PC | Sandbox download | AI speed in the sandbox |
+| --- | --- | --- |
+| NVIDIA graphics card (Docker GPU support) | about 2.5 GB | uses the graphics card |
+| AMD graphics on Windows, any Mac, or no graphics card | about 0.3 GB | processor only (slower) |
+
+```
+shanidar worker status     # says whether your PC takes AI jobs from others, and what's missing if not
+shanidar sandbox pull      # download the sandbox (asks nothing more: running it is your yes)
+shanidar sandbox check     # proves the sandbox can't reach the internet
+shanidar pull gemma3:4b    # a model for it to answer with (3.3 GB)
+```
+
+Without the sandbox your PC still helps with other work. It just takes no AI questions from other people.
+If Docker on your PC has **no** virtual-machine layer (plain Docker on Linux), it can't take AI jobs from others
+at all; `shanidar worker status` says so and what would change it.
 
 ## What the group can see about your PC
 

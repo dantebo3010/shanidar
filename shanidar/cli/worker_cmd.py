@@ -19,7 +19,19 @@ def _settings(home: Path) -> dict:
         return {}
 
 
-def status(home: Path = HOME) -> str:
+def ai_jobs_line(cfg: dict, docker="probe") -> str:
+    """Whether this PC can take AI jobs from other people, and why not if it can't."""
+    try:
+        from shanidar.runner import sandbox, store
+        from shanidar.worker import probe
+        d = probe.docker_info() if docker == "probe" else docker
+        state = sandbox.readiness(d, [m["name"] for m in store.list_models()], bool(cfg.get("trusted")))
+    except Exception as e:  # never let this line break `worker status`
+        return f"AI jobs from others: unknown ({e})"
+    return f"AI jobs from others: {'yes' if state['ready'] else 'no'} - {state['reason']}"
+
+
+def status(home: Path = HOME, docker="probe") -> str:
     cfg = _settings(home)
     lim, problems = load(home)
     lines = []
@@ -34,6 +46,8 @@ def status(home: Path = HOME) -> str:
     if not within_hours(lim.hours):
         reasons.append(f"outside your hours {lim.hours}")
     lines.append("State: " + ("not taking new work: " + "; ".join(reasons) if reasons else "active (taking work)"))
+    if cfg.get("token"):
+        lines.append(ai_jobs_line(cfg, docker))
     try:
         low = idle.low_memory(**({"min_ram_mb": lim.min_free_ram_mb} if lim.min_free_ram_mb is not None else {}))
         lines.append(f"Memory: {idle.free_ram_mb()} MB free" + (f" - {low}; other people's AI jobs are not started"
