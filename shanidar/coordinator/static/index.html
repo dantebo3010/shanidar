@@ -401,6 +401,15 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 /* ===== sharing a PC ===== */
 .head-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .jc-head { flex-wrap: wrap; gap: var(--s2); }
+.pilot-ctl { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; font-weight: 400; }
+.pilot-ctl select { width: auto; height: 30px; font-size: var(--t-sm); padding-inline: 8px; }
+.pilot-adm { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.pilot-adm input { width: auto; height: auto; margin: 0; accent-color: var(--fg); }
+.pilot-sec { border-bottom: 1px solid var(--line); }
+.pilot-sec h3 { margin: 0; padding: var(--s3) var(--s5) 0; font-size: var(--t-xs); font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.pilot-sec .stats { margin: 0; }
+.pilot-sec .stat .k { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; width: fit-content; }
+.pilot-foot { margin: 0; padding: var(--s3) var(--s5); font-size: var(--t-xs); color: var(--faint); }
 #share-title:focus, #jc-ready:focus { outline: none; }
 .jc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s4); align-items: center; padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
 .jc-row:last-child { border-bottom: 0; }
@@ -805,6 +814,14 @@ td.what { min-width: 10rem; }
         <div class="head-actions"><button class="btn" type="button" id="pull-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Download a model</button><button class="btn primary" type="button" id="share-open"><svg class="ico" aria-hidden="true"><use href="#i-pc"/></svg>Share your PC</button></div></div>
       <p class="note-warn page-note" id="net-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>No computers are online right now. Community chat, experiments and agents wait until one joins. Your own PC and API keys work any time. <button type="button" class="linkish" data-open-share>Share your PC</button></span></p>
       <div class="panel stats" id="net-stats" style="--n:4"></div>
+      <div class="panel" id="pilot-panel" hidden style="margin-bottom:var(--s5)">
+        <div class="runs-head jc-head"><span>Pilot numbers <span class="faint hide-xs" style="font-weight:400">· admins only</span></span>
+          <span class="pilot-ctl"><select id="pilot-who" aria-label="Pilot group"><option value="">Everyone</option></select>
+            <select id="pilot-days" aria-label="Period"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select>
+            <label class="pilot-adm"><input type="checkbox" id="pilot-admin">Include admins</label></span></div>
+        <div id="pilot-body"></div>
+        <p class="pilot-foot">Counts only: no message text, no names. In a small group, a count of 1 or 2 can still point to a person, so share totals, not breakdowns. Hover a label for its exact meaning.</p>
+      </div>
       <div class="panel" id="jc-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head jc-head"><span>Join codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span style="display:flex;gap:var(--s3);align-items:center"><span class="faint" id="jc-count"></span><button class="btn sm" type="button" id="jc-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New code</button></span></div>
         <div id="jc-list"></div>
@@ -1631,6 +1648,7 @@ async function renderNetwork() {
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
   await renderJoinCodes();
+  renderPilot();
   await renderPulls();
 }
 
@@ -2082,6 +2100,49 @@ const limitsText = l => { if (!l) return ''; const b = [];
   if (l.hours) b.push(String(l.hours).replace('-', '–'));
   return b.length ? 'Shares ' + b.join(' · ') : ''; };
 let jcSig = '';
+/* pilot numbers (admins): aggregate counts from /admin/stats */
+let pilotSig = '', pilotAt = 0;
+const PILOT_SINCE_HOURS = '14 Dec 2026';  // online-hours are only recorded from this release on
+async function renderPilot(force) {
+  const panel = $('#pilot-panel');
+  if (!ME?.is_admin) { panel.hidden = true; return; }
+  if (!force && Date.now() - pilotAt < 60000 && !panel.hidden) return;   // aggregates: once a minute is plenty
+  pilotAt = Date.now();
+  const days = +$('#pilot-days').value, who = $('#pilot-who').value, adm = $('#pilot-admin').checked;
+  const since = Math.floor(Date.now() / 1000 - days * 86400);
+  let st, inv = [];
+  try {
+    [st, inv] = await Promise.all([api(`/admin/stats?since=${since}${who ? '&pilot=' + encodeURIComponent(who) : ''}&include_admin=${adm}`),
+                                   api('/admin/invites').catch(() => [])]);
+  } catch { panel.hidden = true; return; }
+  panel.hidden = false;
+  const pilots = [...new Set(inv.map(i => i.pilot).filter(Boolean))].sort();
+  const sel = $('#pilot-who');
+  if (sel.options.length - 1 !== pilots.length) sel.innerHTML = '<option value="">Everyone</option>' + pilots.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+  sel.value = pilots.includes(who) ? who : '';
+  const sig = JSON.stringify(st); if (sig === pilotSig) return; pilotSig = sig;
+  const D = st.definitions || {}, n = v => (v ?? 0).toLocaleString(), pct = v => v == null ? '–' : `${v}%`;
+  const tile = (k, v, d, def) => `<div class="stat"><span class="k" title="${esc(def || '')}">${k}</span><span class="v">${v}</span>${d ? `<span class="d">${d}</span>` : ''}</div>`;
+  const sec = (h, tiles) => `<section class="pilot-sec"><h3>${h}</h3><div class="stats" style="--n:${tiles.length}">${tiles.join('')}</div></section>`;
+  const { people: P = {}, ai: A = {}, volunteers: V = {}, reliability: R = {} } = st, W = A.where_percent || {};
+  const inv1 = who ? inv.filter(i => i.pilot === who) : inv, made = inv1.reduce((s, i) => s + (i.made || 0), 0), used = inv1.reduce((s, i) => s + (i.used || 0), 0);
+  $('#pilot-body').innerHTML =
+    sec('People', [tile('Accounts', n(P.accounts), made ? `${n(used)} of ${n(made)} invites used` : '', D.scope),
+                   tile('New', n(P.new_accounts), 'signed up in this period'),
+                   tile('Active', n(P.active_users), 'used AI, an agent or a job', D.active_users)]) +
+    sec('AI use', [tile('AI requests', n(A.ai_requests), `${n(A.chats_answered)} answered · ${n(A.embedding_requests)} embeddings`, D.ai_requests),
+                   tile('Agent tasks', n(A.agent_runs), A.agent_runs ? `${n(A.agent_runs_succeeded)} finished` : '', ''),
+                   tile('Own PC', pct(W.local), `${n(A.where?.local)} requests`, D.where),
+                   tile('Community · Provider', `${pct(W.community)} · ${pct(W.provider)}`, `${n(A.where?.community)} · ${n(A.where?.provider)} requests`, D.where)]) +
+    sec('Volunteer PCs', [tile('PCs', n(V.pcs), `${n(V.pcs_joined)} joined in this period`, D.scope),
+                          tile('Online now', n(V.pcs_online_now), ''),
+                          tile('With AI sandbox', n(V.pcs_with_ai_sandbox), 'can take AI jobs from others', 'Volunteer PCs with a VM sandbox and its models downloaded (shanidar sandbox pull)'),
+                          tile('Online-hours', n(V.online_hours), `counted since ${PILOT_SINCE_HOURS}`, D.online_hours)]) +
+    sec('Reliability', [tile('Jobs', n(R.jobs), ''),
+                        tile('Moved after a PC failed', n(R.jobs_moved_after_pc_failure), R.jobs_moved_after_pc_failure ? `${n(R.of_which_succeeded)} then succeeded` : '', D.jobs_moved_after_pc_failure),
+                        tile('Taken back by owners', n(R.jobs_handed_back_by_owner), R.jobs_handed_back_by_owner ? `${n(R.of_which_succeeded_elsewhere)} finished elsewhere` : '', D.jobs_handed_back_by_owner)]);
+}
+['pilot-who', 'pilot-days', 'pilot-admin'].forEach(id => $('#' + id).addEventListener('change', () => renderPilot(true)));
 async function renderJoinCodes() {
   const panel = $('#jc-panel');
   if (!ME?.is_admin) { panel.hidden = true; return; }
