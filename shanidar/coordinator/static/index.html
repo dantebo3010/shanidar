@@ -125,6 +125,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--f
 .status.run::before { animation: blink 1.4s ease-in-out infinite; }
 .status.wait { background: var(--wait-bg); color: var(--wait); }
 @keyframes blink { 50% { opacity: .2; } }
+.chip.ok-chip { background: var(--ok-bg); color: var(--ok); }
+.chip.off-chip { background: transparent; border: 1px dashed var(--line-2); color: var(--muted); white-space: normal; height: auto; min-height: 22px; padding-block: 3px; line-height: 1.3; }
 .chip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--r-sm); background: var(--sunk); color: var(--fg-2); font: 400 var(--t-xs)/1 var(--f-mono); white-space: nowrap; }
 
 .table-wrap { overflow-x: auto; position: relative; }
@@ -435,6 +437,12 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 .note-warn { display: flex; gap: var(--s2); align-items: flex-start; font-size: var(--t-xs); color: var(--wait); background: var(--wait-bg); border-radius: var(--r-sm); padding: var(--s2) var(--s3); margin-top: var(--s2); }
 .note-warn .ico { flex: none; width: 14px; height: 14px; margin-top: 1px; }
 .jc-body { padding: var(--s4) var(--s5); display: grid; gap: var(--s3); }
+.inv-codes { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.inv-codes li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--s3); padding: 8px var(--s3); border-bottom: 1px solid var(--line); font-size: var(--t-sm); }
+.inv-codes li:last-child { border-bottom: 0; }
+.inv-codes code { font: 600 var(--t-sm)/1.4 var(--f-mono); letter-spacing: .04em; }
+.inv-codes a { color: var(--muted); overflow-wrap: anywhere; font-size: var(--t-xs); }
+#inv-result .dlg-foot { flex-wrap: wrap; }
 .jc-code { display: flex; gap: var(--s3); align-items: center; justify-content: space-between; border: 1px dashed var(--key); border-radius: var(--r); padding: var(--s3) var(--s4); background: var(--sel); }
 .jc-code code { font: 600 22px/1.2 var(--f-mono); letter-spacing: .06em; overflow-wrap: anywhere; }
 tr.left-pc td { opacity: .55; }
@@ -667,6 +675,7 @@ td.what { min-width: 10rem; }
     <form class="auth-form" id="authform" novalidate>
       <label class="field"><span>Name</span><input id="uname" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
       <label class="field"><span>Password</span><input id="upass" type="password" autocomplete="current-password"><small id="passhint" hidden>At least 8 characters. Names use letters, numbers, dots, dashes and underscores.</small></label>
+      <label class="field" id="invite-field" hidden><span>Invite code <span class="faint" style="font-weight:400">(optional)</span></span><input id="uinvite" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="ABCD-EFGH-JKLM"><small>From your teacher or lab, if they gave you one. Leave it empty if not.</small></label>
       <p class="err" id="autherr" role="alert"></p>
       <button class="btn primary" type="submit" id="authsubmit">Sign in</button>
     </form>
@@ -822,6 +831,10 @@ td.what { min-width: 10rem; }
         <div id="pilot-body"></div>
         <p class="pilot-foot">Counts only: no message text, no names. In a small group, a count of 1 or 2 can still point to a person, so share totals, not breakdowns. Hover a label for its exact meaning.</p>
       </div>
+      <div class="panel" id="inv-panel" hidden style="margin-bottom:var(--s5)">
+        <div class="runs-head jc-head"><span>Invite codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><button class="btn sm" type="button" id="inv-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New invites</button></div>
+        <div id="inv-list"></div>
+      </div>
       <div class="panel" id="jc-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head jc-head"><span>Join codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span style="display:flex;gap:var(--s3);align-items:center"><span class="faint" id="jc-count"></span><button class="btn sm" type="button" id="jc-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New code</button></span></div>
         <div id="jc-list"></div>
@@ -966,6 +979,29 @@ td.what { min-width: 10rem; }
   </div>
 </dialog>
 
+<dialog id="inv-dialog" aria-labelledby="inv-title">
+  <form id="inv-form" novalidate>
+    <div class="dlg-head"><div><h2 id="inv-title">New invite codes</h2><p>Each person uses one code once to create an account. Their account is counted in the pilot’s numbers, never named.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-body">
+      <label class="field full"><span>Pilot</span><input id="inv-pilot" maxlength="60" list="inv-pilots" placeholder="e.g. Uni Lab 1" autocomplete="off"><datalist id="inv-pilots"></datalist><small>A class or lab. Letters, numbers, spaces, dots and dashes.</small></label>
+      <label class="field"><span>How many codes</span><input id="inv-count" type="number" min="1" max="500" value="30" inputmode="numeric"></label>
+      <label class="field"><span>Expires after</span><select id="inv-days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
+      <label class="field full"><span>Note</span><input id="inv-note" maxlength="200" placeholder="e.g. Intro to AI, spring term" autocomplete="off"><small>Only admins see this.</small></label>
+      <p class="err full" id="inv-err" role="alert"></p>
+    </div>
+    <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit" id="inv-submit">Create codes</button></div>
+  </form>
+  <div id="inv-result" hidden>
+    <div class="dlg-head"><div><h2 id="inv-ready" tabindex="-1">Invite codes ready</h2><p id="inv-meta"></p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="jc-body">
+      <p class="note-warn"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>Copy or download them now. For safety only fingerprints are stored, so you won’t see these codes again.</span></p>
+      <p style="font-size:var(--t-sm);color:var(--fg-2)">Give each person one link. It opens sign-up with their code filled in. They can also type the code on the sign-up page.</p>
+      <ol class="inv-codes" id="inv-codes"></ol>
+      <div id="inv-local"></div>
+    </div>
+    <div class="dlg-foot"><button class="btn" type="button" id="inv-csv"><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Download .csv</button><button class="btn" type="button" id="inv-copy"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>Copy all</button><button class="btn primary" type="button" data-close>Done</button></div>
+  </div>
+</dialog>
 <dialog id="jc-dialog" aria-labelledby="jc-title">
   <form id="jc-form" novalidate>
     <div class="dlg-head"><div><h2 id="jc-title">New join code</h2><p>Someone uses this code once to join their PC as a volunteer. Volunteer PCs never get private work.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -1122,12 +1158,16 @@ function setMode(m) {
   $('#authsubmit').textContent = s ? 'Create account' : 'Sign in';
   $('#alt-text').textContent = s ? 'Already have an account?' : 'New to Shanidar?';
   $('#alt-btn').textContent = s ? 'Sign in' : 'Create an account';
-  $('#passhint').hidden = !s;
+  $('#passhint').hidden = !s; $('#invite-field').hidden = !s;
   $('#upass').autocomplete = s ? 'new-password' : 'current-password';
   $('#autherr').textContent = '';
 }
 $('#alt-btn').onclick = () => { setMode(authMode === 'login' ? 'signup' : 'login'); $('#uname').focus(); };
 function showAuth() { $('#auth').hidden = false; setTimeout(() => $('#uname').focus(), 30); }
+// an invite link (/?invite=CODE) opens sign-up with the code filled in (see the start-up code at the end);
+// the code leaves the address bar right away
+const LINK_INVITE = (new URLSearchParams(location.search).get('invite') || '').slice(0, 40);
+if (LINK_INVITE) window.history.replaceState(null, '', location.pathname + location.hash);
 function setKey(k) { KEY = k; store.set('shanidar_key', k); }
 $('#savekey').onclick = () => { const k = $('#key').value.trim(); if (!k) return; setKey(k); $('#key').value = ''; $('#auth').hidden = true; refresh(true); };
 $('#authform').addEventListener('submit', async e => {
@@ -1137,10 +1177,19 @@ $('#authform').addEventListener('submit', async e => {
   if (authMode === 'signup' && password.length < 8) { $('#autherr').textContent = 'Use at least 8 characters for your password.'; return; }
   $('#autherr').textContent = ''; $('#authsubmit').disabled = true;
   try {
-    const r = await fetch('/auth/' + authMode, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, password }) });
+    const invite = authMode === 'signup' ? $('#uinvite').value.trim() : '';
+    const r = await fetch('/auth/' + authMode, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, password, ...(invite ? { invite } : {}) }) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { $('#autherr').textContent = typeof d.detail === 'string' ? sentence(d.detail) : 'Names are 3–32 letters or numbers, and passwords need 8 or more characters.'; return; }
-    setKey(d.api_key); $('#upass').value = ''; $('#auth').hidden = true; refresh(true);
+    if (!r.ok) {
+      const det = typeof d.detail === 'string' ? d.detail : '';
+      $('#autherr').textContent = /invite code is not valid/.test(det) ? 'That invite code doesn’t work. It may be mistyped, expired or already used. Check it, or ask whoever gave it to you for a new one.'
+        : /sign-up is closed/.test(det) ? (invite ? 'That invite code doesn’t work, and sign-up here needs one. Check the code, or ask whoever gave it to you for a new one.' : 'Sign-up here needs an invite code. Ask your teacher or lab admin for one, then enter it below.')
+        : det ? sentence(det) : 'Names are 3–32 letters or numbers, and passwords need 8 or more characters.';
+      if (/invite|sign-up is closed/.test(det)) { $('#invite-field').hidden = false; $('#uinvite').focus(); }
+      return;
+    }
+    setKey(d.api_key); $('#upass').value = ''; $('#uinvite').value = ''; $('#auth').hidden = true; refresh(true);
+    if (d.pilot) toast(`Welcome! You joined ${d.pilot}.`);
   } catch { $('#autherr').textContent = 'Can’t reach the coordinator. Check that it’s running, then try again.'; }
   finally { $('#authsubmit').disabled = false; }
 });
@@ -1636,6 +1685,12 @@ async function renderNetwork() {
     if (c.cpu_cores) bits.push(`<span class="faint">${c.cpu_cores} cores</span>`);
     if (c.os) bits.push(`<span class="faint">${esc({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', macos: 'macOS' }[String(c.os).toLowerCase()] || c.os)}</span>`);
     if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates sandboxed jobs')}">${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'Container' : c.isolation)}</span>`); }
+    // AI sandbox: how a volunteer PC may answer other people's AI jobs. Trusted PCs use their normal engine.
+    if (!w.trusted && w.state !== 'left') {
+      const se = c.sandbox_engine;
+      bits.push(se ? `<span class="chip ok-chip" title="${esc('Can answer other people’s AI jobs inside its VM sandbox. Models: ' + ((se.models || []).join(', ') || 'none yet'))}">AI sandbox ready (${se.backend === 'cuda' ? 'GPU' : 'CPU only'})</span>`
+        : `<span class="chip off-chip" title="Its owner can add one with: shanidar sandbox pull (about 0.3 GB CPU-only, 2.5 GB for NVIDIA GPUs). shanidar worker status shows what’s missing.">No AI sandbox: takes no AI jobs from others</span>`);
+    }
     const lim = limitsText(c.owner_limits);
     return bits.join(' · ') + (lim ? `<span class="lim">${esc(lim)}</span>` : ''); };
   netWorkers = ws;
@@ -1648,7 +1703,7 @@ async function renderNetwork() {
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
   await renderJoinCodes();
-  renderPilot();
+  renderPilot(); renderInvites();
   await renderPulls();
 }
 
@@ -2143,6 +2198,55 @@ async function renderPilot(force) {
                         tile('Taken back by owners', n(R.jobs_handed_back_by_owner), R.jobs_handed_back_by_owner ? `${n(R.of_which_succeeded_elsewhere)} finished elsewhere` : '', D.jobs_handed_back_by_owner)]);
 }
 ['pilot-who', 'pilot-days', 'pilot-admin'].forEach(id => $('#' + id).addEventListener('change', () => renderPilot(true)));
+/* invite codes (admins): per-pilot counts; codes are shown once, when made */
+let invSig = '', invPilots = [];
+async function renderInvites() {
+  const panel = $('#inv-panel');
+  if (!ME?.is_admin) { panel.hidden = true; return; }
+  let rows = [];
+  try { rows = await api('/admin/invites'); } catch { panel.hidden = true; return; }
+  panel.hidden = false;
+  const sig = JSON.stringify(rows); if (sig === invSig) return; invSig = sig;
+  invPilots = rows.map(r => r.pilot);
+  $('#inv-list').innerHTML = rows.length ? rows.map(r => `<div class="jc-row">
+      <div class="jc-what"><b>${esc(r.pilot)}</b><span>${r.used} of ${r.made} used · ${r.open} still open</span></div>
+      <div class="jc-side"><span class="status ${r.open ? 'ok' : ''}">${r.open ? 'Open' : 'All used or expired'}</span></div></div>`).join('')
+    : `<p class="faint" style="padding:var(--s4);font-size:var(--t-sm)">No invite codes yet. Make a set for a class or lab: each person signs up with their own code, and the pilot’s numbers above count them.</p>`;
+}
+const invDlg = $('#inv-dialog');
+invDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => invDlg.close());
+$('#inv-new').onclick = () => {
+  $('#inv-form').hidden = false; $('#inv-result').hidden = true; $('#inv-err').textContent = '';
+  $('#inv-count').value = 30; $('#inv-days').value = '30'; $('#inv-note').value = '';
+  $('#inv-pilot').value = invPilots[0] || '';
+  $('#inv-pilots').innerHTML = invPilots.map(p => `<option value="${esc(p)}">`).join('');
+  invDlg.showModal(); setTimeout(() => $('#inv-pilot').focus(), 30);
+};
+$('#inv-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const pilot = $('#inv-pilot').value.trim(), count = +$('#inv-count').value, days = +$('#inv-days').value, note = $('#inv-note').value.trim();
+  if (!pilot) { $('#inv-err').textContent = 'Give the pilot a name, such as the class or lab.'; $('#inv-pilot').focus(); return; }
+  if (!/^[\p{L}\p{N}_ .\-]+$/u.test(pilot)) { $('#inv-err').textContent = 'Pilot names use letters, numbers, spaces, dots, dashes and underscores.'; $('#inv-pilot').focus(); return; }
+  if (!(Number.isInteger(count) && count >= 1 && count <= 500)) { $('#inv-err').textContent = 'Number of codes must be a whole number from 1 to 500.'; $('#inv-count').focus(); return; }
+  $('#inv-submit').disabled = true;
+  try {
+    const r = await api('/admin/invites', { method: 'POST', body: JSON.stringify({ pilot, count, expires_in_days: days, note: note || null }) });
+    const link = c => `${coordUrl()}/?invite=${encodeURIComponent(c)}`;
+    $('#inv-form').hidden = true; $('#inv-result').hidden = false;
+    $('#inv-meta').textContent = `${r.codes.length} ${r.codes.length === 1 ? 'code' : 'codes'} for ${r.pilot}, each for one person. They expire ${until(r.expires_at)}.`;
+    $('#inv-codes').innerHTML = r.codes.map(c => `<li><code>${esc(c)}</code><a href="${esc(link(c))}" target="_blank" rel="noopener">${esc(link(c))}</a></li>`).join('');
+    $('#inv-local').innerHTML = isLocalOrigin() ? `<p class="note-warn">${ICON('info')}<span>These links use <code>${esc(coordUrl())}</code>, which only works on this computer. Open this page at the address students can reach, such as your Tailscale or public address, and make the codes there.</span></p>` : '';
+    $('#inv-copy').onclick = ev => copyText(r.codes.map(c => `${c}  ${link(c)}`).join('\n'), ev.currentTarget);
+    $('#inv-csv').onclick = () => {
+      const csv = 'code,link\n' + r.codes.map(c => `${c},${link(c)}`).join('\n') + '\n';
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = `invites-${r.pilot.replace(/[^\w.-]+/g, '-')}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    $('#inv-ready').focus();
+    invSig = ''; renderInvites(); pilotAt = 0; renderPilot(true);
+  } catch (ex) { $('#inv-err').textContent = sentence(ex.message); }
+  finally { $('#inv-submit').disabled = false; }
+});
 async function renderJoinCodes() {
   const panel = $('#jc-panel');
   if (!ME?.is_admin) { panel.hidden = true; return; }
@@ -2633,7 +2737,9 @@ async function refresh(first) {
   finally { busy = false; }
 }
 setInterval(() => { if (view !== 'chat' && !document.hidden) refresh(); }, 2500);
-setMode('login');
+setMode(LINK_INVITE && !KEY ? 'signup' : 'login');
+if (LINK_INVITE && !KEY) $('#uinvite').value = LINK_INVITE;
+else if (LINK_INVITE) setTimeout(() => toast('You’re already signed in, so the invite link wasn’t used.'), 800);
 route();
 </script>
 </body>
