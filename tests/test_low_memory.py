@@ -222,13 +222,16 @@ def test_no_model_warm_up_when_starting_low_on_memory(tmp_path, monkeypatch):
     from shanidar import config
     warmed = []
     monkeypatch.setattr(agent, "warm_up", warmed.append)
-    for low, expect in (("low memory: 900 MB RAM free (needs 1500 MB)", []), (None, [config.DEFAULT_CHAT_MODEL])):
+    cases = (("low memory: 900 MB RAM free (needs 1500 MB)", ["chat"], []),
+             (None, ["chat", "echo"], [config.DEFAULT_CHAT_MODEL]),
+             (None, ["echo", "batch"], []))          # started with --types echo,batch: takes no chats, warms nothing
+    for low, types, expect in cases:
         monkeypatch.setattr(idle, "low_memory", lambda low=low: low)
         w, _ = make_worker(tmp_path, None)
         w.auto_pause, w.caps_dirty, w.latest_caps, w.caps_unsent = False, False, None, False
         w._caps_lock, w.hb_http, w.id, w.url = threading.Lock(), None, 1, "http://c"
         w.cleanup_orphans = lambda: None
-        w.caps = lambda: {"models": [config.DEFAULT_CHAT_MODEL]}
+        w.caps = lambda types=types: {"models": [config.DEFAULT_CHAT_MODEL], "job_types": types}
         w.stop.set()                       # background loops exit at once; run() returns after warm-up
         warmed.clear()
         w.run()

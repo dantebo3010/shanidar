@@ -356,9 +356,12 @@ class Worker:
         threading.Thread(target=self.heartbeat_loop, daemon=True).start()
         if self.auto_pause:
             threading.Thread(target=self.watch_owner, daemon=True).start()
+        caps = self.caps()
         if self.low_memory_reason:  # don't fill the owner's RAM with a model nobody asked for yet
             print(f"skipping model warm-up ({self.low_memory_reason})")
-        elif config.DEFAULT_CHAT_MODEL in self.caps()["models"]:
+        elif "chat" not in caps.get("job_types", []):
+            pass  # this worker takes no chat jobs (e.g. --types echo,batch): no model to keep warm
+        elif config.DEFAULT_CHAT_MODEL in caps.get("models", []):
             print(f"loading {config.DEFAULT_CHAT_MODEL} into memory…")
             warm_up(config.DEFAULT_CHAT_MODEL)
         print(f"worker {self.id} polling {self.url} — Ctrl+C to stop")
