@@ -179,6 +179,10 @@ def server_binary(backend: str | None = None, progress=None) -> Path:
     host = host_key()
     backend = backend or pick_backend(host)
     builds = catalog.LLAMA_BUILDS.get((host, backend))
+    if not builds and backend == "cpu" and (host, "metal") in catalog.LLAMA_BUILDS:
+        # Apple Silicon has one build, Metal, and it runs on the CPU too (-ngl 0). Without this the CPU
+        # fallback after a Metal failure would crash instead of running slower.
+        backend, builds = "metal", catalog.LLAMA_BUILDS[(host, "metal")]
     if not builds:
         raise StoreError(f"no llama.cpp build for {host}/{backend}")
     root = HOME / "llama" / f"{catalog.LLAMA_TAG}-{backend}"

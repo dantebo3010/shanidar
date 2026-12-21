@@ -130,3 +130,20 @@ def test_forced_cpu(vulkan_engine, monkeypatch):
     monkeypatch.setenv("SHANIDAR_RUNNER_CPU", "1")
     vulkan_engine.ensure("gemma3:4b")
     assert vulkan_engine.status()["backend"] == "cpu" and vulkan_engine.status()["note"] is None
+
+
+def test_apple_silicon_cpu_fallback_uses_the_metal_build(monkeypatch, tmp_path):
+    """Macs have one llama.cpp build (Metal), which also runs with -ngl 0. Asking for "cpu" must reuse it,
+    or the CPU fallback after a Metal failure would crash (it did, on GitHub's macOS runner)."""
+    from shanidar.runner import catalog, store
+    monkeypatch.setattr(store, "HOME", tmp_path)
+    monkeypatch.setattr(store, "host_key", lambda: "darwin-arm64")
+    root = tmp_path / "llama" / f"{catalog.LLAMA_TAG}-metal"
+    exe = root / "llama-x" / "llama-server"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    (root / ".complete").write_text("")
+    assert store.server_binary("cpu") == exe
+    monkeypatch.setattr(store, "host_key", lambda: "linux-riscv64")
+    with pytest.raises(store.StoreError):
+        store.server_binary("cpu")
