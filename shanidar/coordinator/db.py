@@ -155,6 +155,18 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def add_column(conn, table: str, col: str, decl: str) -> None:
+    """ALTER TABLE ... ADD COLUMN, if it isn't there yet. Safe when two requests run the same lazy migration at once
+    (both may see the column missing; the second ALTER then finds it already added)."""
+    if col in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+        return
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    except sqlite3.OperationalError as e:
+        if "duplicate column" not in str(e):
+            raise
+
+
 def init(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     for table, cols in ADDED_COLUMNS.items():

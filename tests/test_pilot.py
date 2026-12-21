@@ -211,3 +211,24 @@ def test_since_accepts_dates():
 ])
 def test_pcs_with_ai_sandbox_counts_both_kinds(caps, expected):
     assert pilot.has_ai_sandbox(caps) is expected
+
+
+def test_lazy_migrations_survive_two_requests_at_once(tmp_path):
+    """Two first requests can run the same lazy ALTER TABLE at once (seen in CI): the loser must not crash."""
+    import sqlite3
+    from shanidar.coordinator import db, onboarding
+    conn = sqlite3.connect(tmp_path / "t.db")
+    conn.row_factory = sqlite3.Row
+    db.init(conn)
+    onboarding.init(conn)
+    conn.execute("ALTER TABLE users ADD COLUMN racer TEXT")          # another request got there first ...
+    real = conn.execute
+    db.add_column(conn, "users", "racer", "TEXT")                     # ... we simply find it there
+    seen = iter([[], []])
+
+    class Stale:                                                      # ... or we saw it missing a moment before
+        def execute(self, sql, *a):
+            return next(seen) if sql.startswith("PRAGMA") else real(sql, *a)
+    db.add_column(Stale(), "users", "racer", "TEXT")
+    onboarding.init(conn)
+    pilot.init(conn)                                                  # repeated init is harmless

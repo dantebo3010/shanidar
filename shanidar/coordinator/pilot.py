@@ -60,9 +60,9 @@ def has_ai_sandbox(caps: dict) -> bool:
 
 def init(conn) -> None:
     conn.executescript(SCHEMA)
+    from shanidar.coordinator.db import add_column
     for table, col in (("users", "pilot"), ("join_codes", "pilot")):
-        if col not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
+        add_column(conn, table, col, "TEXT")
 
 
 def _ready(state) -> None:

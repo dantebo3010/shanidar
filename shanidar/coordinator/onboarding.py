@@ -54,13 +54,10 @@ def normalize(code: str) -> str:
 
 def init(conn) -> None:
     conn.executescript(SCHEMA)
-    have = {r["name"] for r in conn.execute("PRAGMA table_info(workers)")}
-    if "join_code_id" not in have:
-        conn.execute("ALTER TABLE workers ADD COLUMN join_code_id INTEGER REFERENCES join_codes(id)")
-    if "pilot" not in {r["name"] for r in conn.execute("PRAGMA table_info(join_codes)")}:
-        conn.execute("ALTER TABLE join_codes ADD COLUMN pilot TEXT")   # counts PCs per pilot (aggregate stats)
-    if "pilot" not in {r["name"] for r in conn.execute("PRAGMA table_info(users)")}:
-        conn.execute("ALTER TABLE users ADD COLUMN pilot TEXT")
+    from shanidar.coordinator.db import add_column
+    add_column(conn, "workers", "join_code_id", "INTEGER REFERENCES join_codes(id)")
+    add_column(conn, "join_codes", "pilot", "TEXT")      # counts PCs per pilot (aggregate stats)
+    add_column(conn, "users", "pilot", "TEXT")
 
 
 def code_status(c: dict, t: float) -> str:
