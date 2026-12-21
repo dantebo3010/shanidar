@@ -72,11 +72,20 @@ def pump(cid, sock):
         send(cid, CLOSE)
 
 
+def spawn(argv, cwd=None):
+    """Start a child with pipes only. Never subprocess.DEVNULL: inside a Windows AppContainer, opening NUL can be
+    denied (it is on Windows Server: "PermissionError: [Errno 13]"). stdin is closed at once and stdout read and
+    dropped; stderr is the caller's. selftest.py starts its child exactly like this, to prove it works here."""
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
+    proc.stdin.close()
+    threading.Thread(target=lambda: all(iter(lambda: proc.stdout.read(65536), b"")), daemon=True).start()
+    return proc
+
+
 def main():
     exe, args = sys.argv[1], sys.argv[2:]
     port = free_port()
-    proc = subprocess.Popen([exe, *args, "--host", "127.0.0.1", "--port", str(port)], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=os.path.dirname(exe) or None)
+    proc = spawn([exe, *args, "--host", "127.0.0.1", "--port", str(port)], cwd=os.path.dirname(exe) or None)
 
     def errors():
         for raw in proc.stderr:

@@ -100,4 +100,4 @@ jobs:
       - name: Self-test and relay inside the sandbox
         env:
           SHANIDAR_LIVE_SANDBOX: "1"
-        run: uv run pytest tests/test_ossandbox.py -q -p no:cacheprovider -rs
+        run: uv run pytest tests/test_ossandbox.py -q -p no:cacheprovider -rs -s   # -s: prints MACOS-SANDBOX-REPORT

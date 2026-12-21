@@ -1,6 +1,7 @@
 """The OS sandbox for AI jobs (shanidar/runner/ossandbox): relay, per-OS launch rules, the fail-closed self-test,
 the engine, worker caps, scheduling and routing. The live self-test changes folder permissions (Windows ACLs), so it
 runs only when SHANIDAR_LIVE_SANDBOX=1 (CI sets it on its sandbox jobs)."""
+import ast
 import io
 import json
 import os
@@ -28,7 +29,7 @@ LIVE = os.environ.get("SHANIDAR_LIVE_SANDBOX") == "1"
 
 # ---------- relay + broker, end to end through real pipes (no sandbox needed) ----------
 FAKE_SERVER = textwrap.dedent('''
-    import sys, http.server
+    import sys, http.server, socketserver
     port = int(sys.argv[sys.argv.index("--port") + 1])
     assert sys.argv[sys.argv.index("--host") + 1] == "127.0.0.1"
     sys.stderr.write("loading model\\nerror: this line must reach the worker\\n"); sys.stderr.flush()
@@ -40,7 +41,8 @@ FAKE_SERVER = textwrap.dedent('''
             if self.path == "/quit":
                 import threading; threading.Thread(target=self.server.shutdown).start()
         def log_message(self, *a): pass
-    http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+    # not HTTPServer: it looks up the host's name between bind and listen, which can take many seconds on macOS
+    socketserver.TCPServer(("127.0.0.1", port), H).serve_forever()
     sys.exit(3)
 ''')
 
@@ -55,8 +57,12 @@ def brokered(tmp_path):
     tunnel = relay.Tunnel(proc.stdin, proc.stdout)
     yield proc, tunnel
     tunnel.close()
-    proc.kill()
-    proc.wait(10)
+    try:                        # close the pipe, so the broker stops its child; killing the broker would orphan it
+        proc.stdin.close()
+        proc.wait(10)
+    except (OSError, subprocess.TimeoutExpired):
+        proc.kill()
+        proc.wait(10)
 
 
 def _get(url, tries=50, tunnel=None):
@@ -211,15 +217,17 @@ def _selftest_with(monkeypatch, proc=None, exc=None):
 
 
 @pytest.mark.parametrize("checks,ok,reason", [
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True}, True, None),
-    ({"internet": True, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True}, False, "internet"),
-    ({"internet": False, "host_loopback": True, "read_outside": False, "read_model": True, "loopback_inside": True}, False, "host_loopback"),
-    ({"internet": False, "host_loopback": False, "read_outside": True, "read_model": True, "loopback_inside": True}, False, "read_outside"),
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": False, "loopback_inside": True}, False, "model folder"),
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": False}, False, "loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, True, None),
+    ({"internet": True, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "internet"),
+    ({"internet": False, "host_loopback": True, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "host_loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": True, "read_model": True, "loopback_inside": True, "spawn_child": True}, False, "read_outside"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": False, "loopback_inside": True, "spawn_child": True}, False, "model folder"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": False, "spawn_child": True}, False, "loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True, "spawn_child": False}, False, "can't start another"),
     ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True}, False, "loopback"),
 ])
 def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, checks, ok, reason):
+    monkeypatch.setattr(ossandbox, "SYSTEM", "linux")     # Windows/Linux rules, also when the tests run on a Mac
     res, seen = _selftest_with(monkeypatch, FakeProc(json.dumps(checks).encode() + b"\n"))
     assert res["ok"] is ok and res["checks"] == checks
     if reason:
@@ -257,10 +265,16 @@ def test_status_reuses_a_recent_result_and_reruns_a_stale_one(monkeypatch):
     runs = []
     monkeypatch.setattr(ossandbox, "selftest", lambda: runs.append(1) or {"ok": True, "at": time.time()})
     assert REAL_STATUS(run_if_stale=False) == {"ok": False, "reason": "not checked yet"} and not runs
-    (store.HOME / "ai-sandbox.json").write_text(json.dumps({"ok": True, "at": time.time()}))
+    saved = {"ok": True, "at": time.time(), "version": ossandbox.SELFTEST_VERSION}
+    (store.HOME / "ai-sandbox.json").write_text(json.dumps(saved))
     assert REAL_STATUS()["ok"] and not runs
-    (store.HOME / "ai-sandbox.json").write_text(json.dumps({"ok": True, "at": time.time() - 8 * 86400}))
+    (store.HOME / "ai-sandbox.json").write_text(json.dumps({**saved, "at": time.time() - 8 * 86400}))
     assert REAL_STATUS()["ok"] and runs == [1]
+    # a pass from before a check was added doesn't count: this PC never ran that check
+    old = {k: v for k, v in saved.items() if k != "version"}
+    (store.HOME / "ai-sandbox.json").write_text(json.dumps(old))
+    assert REAL_STATUS(run_if_stale=False)["ok"] is False
+    assert REAL_STATUS()["ok"] and runs == [1, 1]
     monkeypatch.setattr(ossandbox, "selftest", lambda: 1 / 0)
     (store.HOME / "ai-sandbox.json").write_text("{broken")
     assert REAL_STATUS()["ok"] is False                              # never raises
@@ -305,11 +319,21 @@ def test_engine_spawns_the_broker_in_the_sandbox(monkeypatch, tmp_path):
 def test_engine_on_macos_runs_llama_server_directly(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
-    monkeypatch.setattr(ossandbox, "launch", lambda c, ro, cwd, writable=None: seen.update(c=c) or
-                        types.SimpleNamespace(poll=lambda: None))
+    log = [b"load_backend: loaded Metal backend\n", b"ggml_metal_device_init: GPU name:   Apple M1 (Metal)\n",
+           b"srv  load_model: error: failed to load something\n", b"main: model loaded\n"]
+    monkeypatch.setattr(ossandbox, "launch", lambda c, ro, cwd, writable=None, stderr=None: seen.update(
+        c=c, stderr=stderr) or types.SimpleNamespace(poll=lambda: None, stderr=iter(log)))
     exe = tmp_path / "llama-server"
-    _, url = os_engine.OsSandboxEngine()._spawn([str(exe), "--port", "8124"], exe, 8124, [])
+    e = os_engine.OsSandboxEngine()
+    _, url = e._spawn([str(exe), "--port", "8124"], exe, 8124, [])
     assert url == "http://127.0.0.1:8124" and seen["c"] == [str(exe), "--port", "8124"]
+    assert seen["stderr"] == subprocess.PIPE
+    deadline = time.time() + 5
+    while (not e.errors or len(e.device_lines) < 2) and time.time() < deadline:
+        time.sleep(0.01)
+    assert list(e.device_lines) == ["load_backend: loaded Metal backend",
+                                    "ggml_metal_device_init: GPU name:   Apple M1 (Metal)"]
+    assert list(e.errors) == ["srv  load_model: error: failed to load something"]   # nothing else is kept
 
 
 # ---------- worker caps ----------
@@ -407,7 +431,7 @@ def real_home(monkeypatch):
 def test_live_selftest_proves_the_sandbox_closed(real_home):
     res = ossandbox.selftest()
     assert res["ok"], res
-    inside = {"inbound": True} if ossandbox.SYSTEM == "darwin" else {"loopback_inside": True}
+    inside = {"inbound": True} if ossandbox.SYSTEM == "darwin" else {"loopback_inside": True, "spawn_child": True}
     assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "read_model": True,
                              **inside}
 
@@ -471,3 +495,36 @@ def test_worker_status_says_plainly_when_strangers_code_can_use_the_gpu():
     assert worker_cmd.gpu_code_line({"trusted": True}, Limits(), docker={"docker_gpu": True}) is None
     assert worker_cmd.gpu_code_line({}, Limits(), docker={"docker_gpu": False}) is None
     assert worker_cmd.gpu_code_line({}, Limits(), docker=None) is None
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="live llama-server in sandbox-exec (macOS)")
+def test_live_llama_server_in_the_macos_sandbox(real_home, monkeypatch):
+    """The pinned macOS llama-server and a tiny model, inside sandbox-exec: does it answer, and on which device?
+    The engine falls back to the CPU by itself if Metal fails, so the backend and Metal's own lines are REPORTED."""
+    from shanidar.runner import chat
+    res = ossandbox.selftest()
+    assert res["ok"], res
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: res)
+    store.pull("smollm2:135m")
+    e = os_engine.OsSandboxEngine(idle_s=0)
+    try:
+        url = e.ensure("smollm2:135m")
+        out = chat.stream_chat(url, "smollm2:135m", {"messages": [{"role": "user", "content": "Name one colour."}],
+                                                      "options": {"num_predict": 16, "temperature": 0}}, lambda s: None)
+        st = e.status()
+        report = {"backend": st.get("backend"), "note": st.get("note"), "tokens_per_s": out.get("tokens_per_s"),
+                  "metal_lines": list(e.device_lines), "errors": list(e.errors),
+                  "answer": out["message"]["content"].strip()[:60]}
+        print("\nMACOS-SANDBOX-REPORT " + json.dumps(report))
+        assert report["answer"], report
+    finally:
+        e.stop()
+
+
+def test_nothing_inside_the_sandbox_opens_nul():
+    """Windows Server denies opening NUL inside an AppContainer (CI, 2026-12-22): the broker and the self-test
+    start children with pipes only. A unit test can't reproduce that denial on Windows 11, so guard the source."""
+    for name in ("broker.py", "selftest.py"):
+        tree = ast.parse((ossandbox.PKG / name).read_text(encoding="utf-8"))
+        used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        assert not used & {"DEVNULL", "devnull"}, name

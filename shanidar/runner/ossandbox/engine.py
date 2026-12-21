@@ -1,4 +1,5 @@
 """The runner engine, with llama-server inside this OS's sandbox (see __init__.py). Same interface as Engine."""
+import collections
 import subprocess
 import threading
 from pathlib import Path
@@ -37,6 +38,10 @@ class _Proc:
 class OsSandboxEngine(eng.Engine):
     """llama-server with the full GPU, inside an OS-level sandbox; only after the fail-closed self-test passed."""
 
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.device_lines: collections.deque[str] = collections.deque(maxlen=20)
+
     def _start(self, name: str) -> None:
         st = ossandbox.status()
         if not st.get("ok"):
@@ -47,7 +52,8 @@ class OsSandboxEngine(eng.Engine):
         read_only = [exe.parent, *model_dirs, ossandbox.python_exe().parent, ossandbox.PKG]
         if ossandbox.SYSTEM == "darwin":
             # macOS: the profile lets llama-server accept the worker's connection on localhost and nothing else
-            proc = ossandbox.launch(args, read_only, exe.parent)
+            proc = ossandbox.launch(args, read_only, exe.parent, stderr=subprocess.PIPE)
+            threading.Thread(target=self._drain_bytes, args=(proc,), daemon=True).start()
             return _Proc(proc, None), f"http://127.0.0.1:{port}"
         # Windows/Linux: unreachable over the network, so through the broker over pipes
         llama = _strip_host_port(args)
@@ -56,6 +62,17 @@ class OsSandboxEngine(eng.Engine):
         tunnel = relay.Tunnel(proc.stdin, proc.stdout)
         self.errors = tunnel.errors               # llama-server's error lines arrive through the relay
         return _Proc(proc, tunnel), tunnel.url
+
+    def _drain_bytes(self, proc) -> None:
+        """llama-server's stderr, kept in memory only: error lines (as the plain engine does) and the GPU device lines
+        (e.g. Metal's), which say whether the GPU really works inside the sandbox. Never message content."""
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", "replace").rstrip()
+            low = line.lower()
+            if any(w in low for w in ("error", "failed", "out of memory", "unable")):
+                self.errors.append(line[:300])
+            if "metal" in low:                    # llama.cpp's Metal backend/device lines (bounded: last 20)
+                self.device_lines.append(line[:300])
 
     def stop(self) -> None:
         with self.lock:

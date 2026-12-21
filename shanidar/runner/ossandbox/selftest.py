@@ -8,6 +8,7 @@ With "inbound" (macOS, where the worker connects straight to llama-server): it a
 """
 import json
 import socket
+import subprocess
 import sys
 
 
@@ -34,6 +35,20 @@ def loopback_inside():
             x.close()
         return ok
     except OSError:
+        return False
+
+
+def spawn_child():
+    """The broker starts llama-server as a child, with pipes only (broker.spawn): that must work in here too.
+    (Found on Windows Server: inside an AppContainer even opening NUL can be denied.)"""
+    try:
+        p = subprocess.Popen([sys.executable, "-I", "-S", "-c", "print('child-ok')"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p.stdin.close()
+        out = p.stdout.read()
+        p.wait(10)
+        return b"child-ok" in out
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -64,7 +79,7 @@ print(json.dumps({
     "read_outside": can_read(canary),                       # e.g. a file next to the worker's own settings
     "read_model": can_read(allowed),                        # must work, or the sandbox is useless
     # Windows/Linux: the broker reaches llama-server over loopback INSIDE the sandbox, so that must work
-    **({} if inbound else {"loopback_inside": loopback_inside()}),
+    **({} if inbound else {"loopback_inside": loopback_inside(), "spawn_child": spawn_child()}),
 }), flush=True)
 if inbound:
     got = False

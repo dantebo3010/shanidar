@@ -31,6 +31,7 @@ from shanidar.runner import store
 PKG = Path(__file__).resolve().parent
 SYSTEM = platform.system().lower()
 SELFTEST_TTL_S = 7 * 86400
+SELFTEST_VERSION = 2        # raise it when the checks change: a pass saved by an older version no longer counts
 
 
 class SandboxUnavailable(Exception):
@@ -102,8 +103,10 @@ def macos_profile(read_only: list[Path], writable: list[Path], home: Path) -> st
 
 
 # ---------- launching, per OS ----------
-def launch(command: list[str], read_only: list[Path], cwd: Path, writable: list[Path] | None = None):
-    """Start `command` in this OS's sandbox. Returns a Popen-like object with stdin/stdout pipes."""
+def launch(command: list[str], read_only: list[Path], cwd: Path, writable: list[Path] | None = None,
+           stderr=subprocess.DEVNULL):
+    """Start `command` in this OS's sandbox. Returns a Popen-like object with stdin/stdout pipes (and stderr as
+    asked, on Linux/macOS; on Windows the broker forwards error lines itself)."""
     read_only = [Path(p).resolve() for p in read_only]
     if SYSTEM == "windows":
         from shanidar.runner.ossandbox import windows as w
@@ -120,11 +123,11 @@ def launch(command: list[str], read_only: list[Path], cwd: Path, writable: list[
             raise SandboxUnavailable(why)
         devices = [d for d in GPU_DEVICES if os.path.exists(d)]
         return subprocess.Popen(bwrap_args(command, read_only, devices, Path.home()), stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(cwd))
+                                stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd))
     if SYSTEM == "darwin":
         profile = macos_profile(read_only, [Path(p).resolve() for p in (writable or [])], Path.home().resolve())
         return subprocess.Popen(["sandbox-exec", "-p", profile, *command], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=str(cwd))
+                                stdout=subprocess.PIPE, stderr=stderr, cwd=str(cwd))
     raise SandboxUnavailable(f"no OS sandbox for {SYSTEM}")
 
 
@@ -178,7 +181,7 @@ def selftest(model_file: Path | None = None) -> dict:
     host = socket.socket()
     host.bind(("127.0.0.1", 0))
     host.listen(1)
-    result = {"ok": False, "system": SYSTEM, "at": time.time()}
+    result = {"ok": False, "system": SYSTEM, "at": time.time(), "version": SELFTEST_VERSION}
     try:
         inbound = SYSTEM == "darwin"     # macOS: the worker connects straight to llama-server, no broker
         proc = launch([str(python_exe()), "-I", "-S", str(PKG / "selftest.py"), str(canary), str(allowed),
@@ -210,6 +213,9 @@ def selftest(model_file: Path | None = None) -> dict:
             elif not inbound and not checks.get("loopback_inside"):
                 result["reason"] = ("programs inside the sandbox can't talk to each other over loopback on this PC, "
                                     "so the relay can't reach llama-server")
+            elif not inbound and not checks.get("spawn_child"):
+                result["reason"] = ("a program inside the sandbox can't start another one on this PC, so the relay "
+                                    "can't start llama-server")
             else:
                 result["ok"] = True
     except (SandboxUnavailable, OSError, ValueError, subprocess.SubprocessError) as e:
@@ -228,7 +234,7 @@ def status(run_if_stale: bool = True) -> dict:
     """The last self-test (re-run weekly, or when there's none). Never raises."""
     try:
         s = json.loads(_state_file().read_text(encoding="utf-8"))
-        if time.time() - s.get("at", 0) < SELFTEST_TTL_S:
+        if s.get("version") == SELFTEST_VERSION and time.time() - s.get("at", 0) < SELFTEST_TTL_S:
             return s
     except (OSError, ValueError):
         pass
