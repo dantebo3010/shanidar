@@ -1,0 +1,431 @@
+"""The OS sandbox for AI jobs (shanidar/runner/ossandbox): relay, per-OS launch rules, the fail-closed self-test,
+the engine, worker caps, scheduling and routing. The live self-test changes folder permissions (Windows ACLs), so it
+runs only when SHANIDAR_LIVE_SANDBOX=1 (CI sets it on its sandbox jobs)."""
+import io
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+import types
+from pathlib import Path, PurePosixPath as P
+
+import httpx
+import pytest
+
+from shanidar.coordinator import scheduler
+from shanidar.runner import engine as eng
+from shanidar.runner import ossandbox, sandbox, store
+from shanidar.runner.ossandbox import engine as os_engine
+from shanidar.runner.ossandbox import relay
+from shanidar.worker import probe, runners
+
+REAL_STATUS = ossandbox.status          # conftest replaces it for every other test
+LIVE = os.environ.get("SHANIDAR_LIVE_SANDBOX") == "1"
+
+
+# ---------- relay + broker, end to end through real pipes (no sandbox needed) ----------
+FAKE_SERVER = textwrap.dedent('''
+    import sys, http.server
+    port = int(sys.argv[sys.argv.index("--port") + 1])
+    assert sys.argv[sys.argv.index("--host") + 1] == "127.0.0.1"
+    sys.stderr.write("loading model\\nerror: this line must reach the worker\\n"); sys.stderr.flush()
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = ("hello " + self.path).encode() * 2000          # bigger than one frame chunk
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+            if self.path == "/quit":
+                import threading; threading.Thread(target=self.server.shutdown).start()
+        def log_message(self, *a): pass
+    http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+    sys.exit(3)
+''')
+
+
+@pytest.fixture()
+def brokered(tmp_path):
+    server = tmp_path / "fake_llama.py"
+    server.write_text(FAKE_SERVER)
+    # the broker runs `<exe> <args...>`: here exe is Python and the first arg the fake server
+    proc = subprocess.Popen([sys.executable, "-I", "-S", str(ossandbox.PKG / "broker.py"), sys.executable,
+                             str(server)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    tunnel = relay.Tunnel(proc.stdin, proc.stdout)
+    yield proc, tunnel
+    tunnel.close()
+    proc.kill()
+    proc.wait(10)
+
+
+def _get(url, tries=50):
+    for _ in range(tries):                  # the fake server needs a moment to start
+        try:
+            return httpx.get(url, timeout=10)
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    raise AssertionError(f"no answer from {url}")
+
+
+def test_relay_carries_http_both_ways(brokered):
+    _, tunnel = brokered
+    r = _get(tunnel.url + "/a")
+    assert r.status_code == 200 and r.text == "hello /a" * 2000
+    # several connections at once, each gets its own answer
+    out = {}
+    ts = [threading.Thread(target=lambda p=p: out.__setitem__(p, httpx.get(f"{tunnel.url}/{p}", timeout=10).text))
+          for p in ("x", "y", "z")]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert out == {p: f"hello /{p}" * 2000 for p in ("x", "y", "z")}
+
+
+def test_relay_forwards_only_error_lines_and_the_exit_code(brokered):
+    proc, tunnel = brokered
+    _get(tunnel.url + "/quit")
+    deadline = time.time() + 10
+    while tunnel.exit_code is None and time.time() < deadline:
+        time.sleep(0.05)
+    assert tunnel.exit_code == 3
+    assert tunnel.errors == ["error: this line must reach the worker"]     # "loading model" is not forwarded
+
+
+def test_broker_stops_llama_server_when_the_worker_goes_away(brokered):
+    proc, tunnel = brokered
+    _get(tunnel.url + "/a")
+    proc.stdin.close()                       # the worker side closes the pipe
+    assert proc.wait(10) is not None
+
+
+def test_tunnel_rejects_oversized_frames():
+    from shanidar.runner.ossandbox.broker import DATA, HEAD, MAX_FRAME
+    r = io.BytesIO(HEAD.pack(1, DATA, MAX_FRAME + 1) + b"x" * 10)
+    t = relay.Tunnel(io.BytesIO(), r)
+    assert t.closed.wait(5)                  # stops reading instead of allocating whatever the frame claims
+
+
+def test_strip_host_port():
+    assert os_engine._strip_host_port(["-m", "f.gguf", "--host", "0.0.0.0", "--port", "9", "-ngl", "999"]) == \
+        ["-m", "f.gguf", "-ngl", "999"]
+
+
+# ---------- Linux: bubblewrap command line ----------
+def test_bwrap_hides_every_home_and_binds_only_what_is_listed():
+    a = ossandbox.bwrap_args(["llama-server", "-m", "x"], [P("/home/v/.shanidar/models/gemma")],
+                             ["/dev/dri", "/dev/kfd"], P("/home/v"))
+    assert a[:7] == ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind"]
+    joined = " ".join(a)
+    for hidden in ("/home", "/root", "/tmp", "/var/tmp"):
+        assert f"--tmpfs {hidden} " in joined
+    assert "--share-net" not in a                                    # no network namespace shared, ever
+    assert "--ro-bind /home/v/.shanidar/models/gemma /home/v/.shanidar/models/gemma" in joined
+    assert "--dev-bind /dev/dri /dev/dri" in joined and "--dev-bind /dev/kfd /dev/kfd" in joined
+    # the tmpfs over /home comes BEFORE the model bind, or the bind would be hidden again
+    assert a.index("/home") < a.index("/home/v/.shanidar/models/gemma")
+    assert a[a.index("--"):] == ["--", "llama-server", "-m", "x"]
+
+
+def test_bwrap_hides_a_home_outside_slash_home():
+    a = ossandbox.bwrap_args(["x"], [], [], P("/srv/volunteer"))
+    assert "--tmpfs /srv/volunteer" in " ".join(a)
+
+
+def test_linux_problem_explains_missing_bwrap(monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda n: None)
+    assert "bubblewrap isn't installed" in ossandbox.linux_problem()
+
+
+def test_linux_problem_explains_apparmor_without_asking_to_weaken_it(monkeypatch, tmp_path):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda n: "/usr/bin/bwrap")
+    flag = tmp_path / "apparmor_restrict_unprivileged_userns"
+    monkeypatch.setattr(ossandbox, "APPARMOR_USERNS", flag)
+    flag.write_text("1\n")
+    why = ossandbox.linux_problem()
+    assert "AppArmor" in why and "won't ask you to switch that protection off" in why
+    assert "sysctl" not in why                                       # no instructions to turn it off
+    flag.write_text("0\n")
+    assert ossandbox.linux_problem() is None
+    flag.unlink()                                                    # kernels without the knob
+    assert ossandbox.linux_problem() is None
+
+
+# ---------- macOS: sandbox-exec profile ----------
+def test_macos_profile_denies_network_and_the_home_folder():
+    p = ossandbox.macos_profile([P("/Users/v/.shanidar/models/gemma"), P("/opt/shanidar/bin")],
+                                [], P("/Users/v"))
+    lines = [ln.strip() for ln in p.splitlines()]
+    assert "(deny network*)" in lines
+    assert '(allow network-bind (local ip "localhost:*"))' in lines
+    assert '(allow network-inbound (local ip "localhost:*"))' in lines
+    assert not any("network-outbound" in ln and "allow" in ln for ln in lines)   # nothing may connect out
+    assert '(deny file-read* (subpath "/Users/v"))' in lines
+    assert '(subpath "/Users/v/.shanidar/models/gemma")' in lines
+    assert "(deny file-write*)" in lines
+    # Seatbelt: the later rule wins, so the home deny must come before the allow-list
+    assert p.index('(deny file-read* (subpath "/Users/v"))') < p.index('(allow file-read*')
+
+
+# ---------- the fail-closed self-test ----------
+class FakeProc:
+    def __init__(self, line: bytes = b"", block=False):
+        self.stdout = types.SimpleNamespace(readline=self._readline)
+        self.line, self.block, self.killed = line, block, False
+        self.ev = threading.Event()
+
+    def _readline(self):
+        if self.block:
+            self.ev.wait(30)
+        return self.line
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        self.killed = True
+        self.ev.set()
+
+
+def _selftest_with(monkeypatch, proc=None, exc=None):
+    seen = {}
+
+    def fake_launch(command, read_only, cwd, writable=None):
+        seen["command"], seen["read_only"] = command, read_only
+        seen["canary_exists"] = Path(command[-3]).exists()
+        if exc:
+            raise exc
+        return proc
+    monkeypatch.setattr(ossandbox, "launch", fake_launch)
+    return ossandbox.selftest(), seen
+
+
+@pytest.mark.parametrize("checks,ok,reason", [
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True}, True, None),
+    ({"internet": True, "host_loopback": False, "read_outside": False, "read_model": True}, False, "internet"),
+    ({"internet": False, "host_loopback": True, "read_outside": False, "read_model": True}, False, "host_loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": True, "read_model": True}, False, "read_outside"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": False}, False, "model folder"),
+])
+def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, checks, ok, reason):
+    res, seen = _selftest_with(monkeypatch, FakeProc(json.dumps(checks).encode() + b"\n"))
+    assert res["ok"] is ok and res["checks"] == checks
+    if reason:
+        assert reason in res["reason"]
+    assert seen["canary_exists"]                                     # the canary was there during the test
+    assert not (store.HOME / "sandbox-canary.txt").exists()          # and removed afterwards
+    assert json.loads((store.HOME / "ai-sandbox.json").read_text())["ok"] is ok
+
+
+def test_selftest_fails_closed(monkeypatch):
+    assert _selftest_with(monkeypatch, FakeProc(b""))[0]["ok"] is False                       # no answer
+    assert _selftest_with(monkeypatch, FakeProc(b"not json\n"))[0]["ok"] is False             # garbage
+    res, _ = _selftest_with(monkeypatch, exc=ossandbox.SandboxUnavailable("no bwrap"))
+    assert res == {**res, "ok": False, "reason": "no bwrap"}
+    monkeypatch.setattr(ossandbox, "SELFTEST_TIMEOUT_S", 0.3)
+    hung = FakeProc(b'{"internet": false}', block=True)
+    res, _ = _selftest_with(monkeypatch, hung)
+    assert res["ok"] is False and hung.killed                        # never waits forever on the sandbox
+
+
+def test_status_reuses_a_recent_result_and_reruns_a_stale_one(monkeypatch):
+    runs = []
+    monkeypatch.setattr(ossandbox, "selftest", lambda: runs.append(1) or {"ok": True, "at": time.time()})
+    assert REAL_STATUS(run_if_stale=False) == {"ok": False, "reason": "not checked yet"} and not runs
+    (store.HOME / "ai-sandbox.json").write_text(json.dumps({"ok": True, "at": time.time()}))
+    assert REAL_STATUS()["ok"] and not runs
+    (store.HOME / "ai-sandbox.json").write_text(json.dumps({"ok": True, "at": time.time() - 8 * 86400}))
+    assert REAL_STATUS()["ok"] and runs == [1]
+    monkeypatch.setattr(ossandbox, "selftest", lambda: 1 / 0)
+    (store.HOME / "ai-sandbox.json").write_text("{broken")
+    assert REAL_STATUS()["ok"] is False                              # never raises
+
+
+# ---------- the engine ----------
+def test_engine_refuses_without_a_passed_selftest():
+    e = os_engine.OsSandboxEngine()
+    with pytest.raises(eng.EngineError, match="isn't ready"):
+        e._start("gemma3:4b")
+
+
+def test_engine_spawns_the_broker_in_the_sandbox(monkeypatch, tmp_path):
+    seen = {}
+
+    class FakeTunnel:
+        def __init__(self, w, r):
+            self.url, self.errors, self.exit_code = "http://127.0.0.1:5555", ["x"], None
+
+        def close(self):
+            seen["tunnel_closed"] = True
+
+    def fake_launch(command, read_only, cwd, writable=None):
+        seen.update(command=command, read_only=read_only)
+        return types.SimpleNamespace(stdin=None, stdout=None, poll=lambda: None, close=lambda: seen.update(closed=1))
+    monkeypatch.setattr(ossandbox, "SYSTEM", "linux")
+    monkeypatch.setattr(ossandbox, "launch", fake_launch)
+    monkeypatch.setattr(relay, "Tunnel", FakeTunnel)
+    e = os_engine.OsSandboxEngine()
+    exe, models = tmp_path / "bin" / "llama-server", tmp_path / "models" / "gemma"
+    proc, url = e._spawn([str(exe), "-m", str(models / "m.gguf"), "--host", "127.0.0.1", "--port", "8123"],
+                         exe, 8123, [models])
+    assert url == "http://127.0.0.1:5555" and e.errors == ["x"]
+    cmd = seen["command"]
+    assert cmd[1:4] == ["-I", "-S", str(ossandbox.PKG / "broker.py")]
+    assert cmd[4:] == [str(exe), "-m", str(models / "m.gguf")]                 # no --host/--port: the broker sets them
+    assert exe.parent in seen["read_only"] and models in seen["read_only"]
+    proc.terminate()
+    assert seen.get("tunnel_closed") and seen.get("closed")
+
+
+def test_engine_on_macos_runs_llama_server_directly(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
+    monkeypatch.setattr(ossandbox, "launch", lambda c, ro, cwd, writable=None: seen.update(c=c) or
+                        types.SimpleNamespace(poll=lambda: None))
+    exe = tmp_path / "llama-server"
+    _, url = os_engine.OsSandboxEngine()._spawn([str(exe), "--port", "8124"], exe, 8124, [])
+    assert url == "http://127.0.0.1:8124" and seen["c"] == [str(exe), "--port", "8124"]
+
+
+# ---------- worker caps ----------
+def _caps(monkeypatch, ok, models=("gemma3:4b",), base=None):
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: {"ok": ok})
+    monkeypatch.setattr(store, "list_models", lambda: [{"name": m} for m in models])
+    caps = dict(base or {"accelerator": "cuda"})
+    probe.ai_sandbox_caps(caps)
+    return caps
+
+
+def test_caps_os_sandbox_when_the_selftest_passed(monkeypatch):
+    c = _caps(monkeypatch, True)
+    assert c["isolation_ai"] == "os-sandbox"
+    assert c["ai_sandbox"] == {"kind": "os-sandbox", "models": ["gemma3:4b"], "gpu": True}
+
+
+def test_caps_fall_back_to_the_vm_sandbox_or_none(monkeypatch):
+    vm = {"accelerator": "cuda", "sandbox_engine": {"backend": "cuda", "models": ["qwen3:4b"]}}
+    assert _caps(monkeypatch, False, base=vm)["ai_sandbox"] == {"kind": "vm", "models": ["qwen3:4b"], "gpu": False}
+    c = _caps(monkeypatch, False)
+    assert c["isolation_ai"] == "none" and "ai_sandbox" not in c
+    assert _caps(monkeypatch, True, models=())["isolation_ai"] == "none"         # no model: nothing to offer
+    monkeypatch.setenv("SHANIDAR_AI_SANDBOX", "off")
+    assert _caps(monkeypatch, True)["isolation_ai"] == "none"                    # the owner switched it off
+
+
+# ---------- scheduling ----------
+OS_CAPS = {"job_types": ["chat", "run_python"], "models": ["gemma3:4b"], "vram_gb": 8, "ram_gb": 16,
+           "gpu_name": "RTX", "isolation": "container", "isolation_ai": "os-sandbox",
+           "ai_sandbox": {"kind": "os-sandbox", "models": ["gemma3:4b"], "gpu": True}}
+
+
+def test_others_ai_jobs_may_use_the_os_sandbox():
+    assert scheduler.can_answer("chat", "gemma3:4b", OS_CAPS, False, False)
+    assert scheduler.can_answer("embed", "gemma3:4b", OS_CAPS, False, False)
+    assert not scheduler.can_answer("chat", "hermes3:8b", OS_CAPS, False, False)              # not in the sandbox
+    assert not scheduler.can_answer("chat", "gemma3:4b", {**OS_CAPS, "isolation_ai": "none"}, False, False)
+    mismatch = {**OS_CAPS, "ai_sandbox": {**OS_CAPS["ai_sandbox"], "kind": "vm"}}
+    assert not scheduler.can_answer("chat", "gemma3:4b", mismatch, False, False)
+    w = {"id": 1, "state": "online", "caps": OS_CAPS, "trusted": False, "owner_user_id": 7}
+    job = {"type": "chat", "user_id": 8, "requirements": {"model": "gemma3:4b"}}
+    assert scheduler.feasible(job, w) == (True, "ok")
+
+
+def test_code_jobs_still_need_a_vm_on_a_volunteers_pc():
+    w = {"id": 1, "state": "online", "caps": OS_CAPS, "trusted": False, "owner_user_id": 7}
+    job = {"type": "run_python", "user_id": 8, "requirements": {"isolation": "vm"}}
+    ok, why = scheduler.feasible(job, w)
+    assert not ok and "VM sandbox" in why
+    assert scheduler.feasible({**job, "user_id": 7}, w)[0]                           # own PC: as before
+
+
+# ---------- routing on the worker ----------
+def test_routing_picks_the_os_sandbox_and_stops_the_others(monkeypatch):
+    stopped = []
+    plain = types.SimpleNamespace(stop=lambda: stopped.append("shanidar"))
+    monkeypatch.setattr(eng, "_ENGINE", plain)
+    monkeypatch.setattr(sandbox, "_SANDBOX", types.SimpleNamespace(stop=lambda: stopped.append("docker")))
+    ctx = types.SimpleNamespace(needs_vm_here=True, caps=OS_CAPS, limits=None)
+    e, where = runners.model_engine(ctx)
+    assert where == "os-sandbox" and isinstance(e, os_engine.OsSandboxEngine)
+    assert sorted(stopped) == ["docker", "shanidar"]                                   # one model at a time
+    own = types.SimpleNamespace(needs_vm_here=False, caps=OS_CAPS, limits=None)
+    monkeypatch.setattr(sandbox, "_SANDBOX", None)
+    monkeypatch.setattr(eng, "_ENGINE", None)
+    assert runners.model_engine(own)[1] == "shanidar"                                  # owner's own job: plain engine
+    vm = types.SimpleNamespace(needs_vm_here=True, caps={**OS_CAPS, "isolation_ai": "vm"}, limits=None)
+    monkeypatch.setattr(sandbox, "sandbox", lambda caps, limits=None: "docker-engine")
+    assert runners.model_engine(vm) == ("docker-engine", "sandbox")
+
+
+def test_readiness_with_the_os_sandbox():
+    st = sandbox.readiness(None, ["gemma3:4b"], os_sandbox={"ok": True})
+    assert st["ready"] and st["isolation"] == "os-sandbox" and "full GPU" in st["reason"]
+    assert sandbox.readiness(None, [], os_sandbox={"ok": True})["missing"] == "model"
+    assert sandbox.readiness(None, ["gemma3:4b"], os_sandbox={"ok": False})["missing"] == "docker"
+
+
+# ---------- live, on this OS (opt-in: changes folder permissions) ----------
+@pytest.fixture()
+def real_home(monkeypatch):
+    """Like a real worker: Shanidar's folder (and so the canary) inside the user's home, which the sandbox hides.
+    (pytest's temp folder is outside the home on macOS, where only the home is hidden.)"""
+    import shutil
+    import uuid
+    home = Path.home() / f".shanidar-sandbox-test-{uuid.uuid4().hex[:8]}"
+    home.mkdir()
+    monkeypatch.setattr(store, "HOME", home)
+    yield home
+    shutil.rmtree(home, ignore_errors=True)
+
+
+@pytest.mark.skipif(not LIVE, reason="set SHANIDAR_LIVE_SANDBOX=1 to run the real OS sandbox self-test")
+def test_live_selftest_proves_the_sandbox_closed(real_home):
+    res = ossandbox.selftest()
+    assert res["ok"], res
+    assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "read_model": True}
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM == "darwin", reason="live broker test (Windows/Linux)")
+def test_live_broker_inside_the_sandbox(real_home):
+    """The relay through the REAL sandbox: a fake llama-server (Python) answers HTTP from inside it."""
+    folder = store.HOME / "fake-llama"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "fake_llama.py").write_text(FAKE_SERVER)
+    py = str(ossandbox.python_exe())
+    proc = ossandbox.launch([py, "-I", "-S", str(ossandbox.PKG / "broker.py"), py, str(folder / "fake_llama.py")],
+                            [folder, ossandbox.python_exe().parent if ossandbox.SYSTEM == "windows"
+                             else ossandbox.python_exe().parent.parent, ossandbox.PKG], folder)
+    tunnel = relay.Tunnel(proc.stdin, proc.stdout)
+    try:
+        assert _get(tunnel.url + "/live").text == "hello /live" * 2000
+    finally:
+        tunnel.close()
+        (getattr(proc, "close", None) or proc.kill)()
+
+
+def test_worker_status_explains_why_the_os_sandbox_is_off(monkeypatch):
+    from shanidar.cli import worker_cmd
+    monkeypatch.setattr(ossandbox, "SYSTEM", "linux")
+    monkeypatch.setattr(ossandbox, "linux_problem", lambda: "this system (e.g. Ubuntu 24.04+) restricts ... AppArmor")
+    line = worker_cmd.ai_jobs_line({}, docker=None)
+    assert "AI jobs from others: no" in line and "OS sandbox (AI jobs, full GPU): not in use" in line
+    assert "AppArmor" in line
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: {"ok": True})
+    monkeypatch.setattr(store, "list_models", lambda: [{"name": "gemma3:4b"}])
+    assert worker_cmd.ai_jobs_line({}, docker=None).startswith("AI jobs from others: yes - ready: answers others' "
+                                                               "AI jobs in the OS sandbox")
+
+
+def test_code_on_a_volunteers_pc_never_gets_the_gpu():
+    """WSL2 GPU-PV / nvproxy / Venus would hand strangers' code the host GPU driver: not approved, so CPU-only."""
+    caps = {**OS_CAPS, "job_types": ["batch"], "isolation": "vm", "docker_gpu": True}
+    w = {"id": 1, "state": "online", "caps": caps, "trusted": False, "owner_user_id": 7}
+    job = {"type": "batch", "user_id": 8, "requirements": {"isolation": "vm", "needs_gpu": True}}
+    ok, why = scheduler.feasible(job, w)
+    assert not ok and "CPU-only" in why
+    assert scheduler.feasible({**job, "requirements": {"isolation": "vm"}}, w)[0]          # CPU code: fine
+    assert scheduler.feasible(job, {**w, "trusted": True})[0]                              # trusted PC: GPU ok
+    assert scheduler.feasible({**job, "user_id": 7}, w)[0]                                 # own PC: GPU ok
+    plain = {**job, "requirements": {"needs_gpu": True}}                                   # not VM-only code
+    assert scheduler.feasible(plain, w)[0]

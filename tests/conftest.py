@@ -6,6 +6,10 @@ import pytest
 def _isolated_runner_store(tmp_path_factory, monkeypatch):
     """Never let a test see (or download into) the real ~/.shanidar/models of the PC running the tests: a real
     downloaded model would otherwise change which engine a job uses."""
-    from shanidar.runner import engine, store
+    from shanidar.runner import engine, ossandbox, store
+    from shanidar.runner.ossandbox import engine as os_engine
     monkeypatch.setattr(store, "HOME", tmp_path_factory.mktemp("runner-home"))
     monkeypatch.setattr(engine, "_ENGINE", None)
+    monkeypatch.setattr(os_engine, "_ENGINE", None)
+    # the real OS-sandbox self-test changes folder permissions: tests opt in explicitly (tests/test_ossandbox.py)
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: {"ok": False, "reason": "not run in tests"})

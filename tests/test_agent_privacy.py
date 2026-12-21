@@ -24,8 +24,8 @@ def env(tmp_path):
         def user(name):
             return {"Authorization": f"Bearer {c.post('/users', json={'name': name}, headers=admin).json()['api_key']}"}
 
-        def worker(owner, name):
-            w = c.post("/workers/register", json={"name": name, "caps": CAPS}, headers=owner).json()
+        def worker(owner, name, caps=CAPS):
+            w = c.post("/workers/register", json={"name": name, "caps": caps}, headers=owner).json()
             return {"Authorization": f"Bearer {w['token']}"}, w["trusted"]
         yield c, admin, user, worker
 
@@ -58,17 +58,18 @@ def test_agent_with_files_runs_only_on_trusted_pcs(env):
     c.post(f"/agents/{run['id']}/cancel", headers=alice)
 
 
-def test_agent_model_calls_stay_on_trusted_pcs_even_without_files(env):
-    """Interim rule (2026-12-12): a volunteer's Ollama isn't sandboxed, so no agent's prompts go there."""
+def test_agent_model_calls_without_files_go_only_to_sandboxed_volunteers(env):
+    """Decision 2026-12-21: without Files, an agent's model calls are community AI jobs. A volunteer answers them
+    only inside its AI sandbox; one without a sandbox (only its own Ollama) gets nothing."""
     c, admin, user, worker = env
-    alice, bob = user("alice"), user("bob")
-    volunteer, _ = worker(bob, "bobs-pc")
-    trusted, _ = worker(admin, "platform-pc")
+    alice, bob, carol = user("alice"), user("bob"), user("carol")
+    unsandboxed, _ = worker(carol, "carols-pc", {**CAPS, "isolation": "container", "sandbox_engine": None})
+    sandboxed, _ = worker(bob, "bobs-pc")
     run = start_run(c, alice, [])
     job = wait_for(lambda: queued_chat(c, alice), what="the agent's model job")
-    assert job["classification"] == "private"
-    assert c.post("/worker/lease", params={"wait": 0}, headers=volunteer).status_code == 204
-    assert c.post("/worker/lease", params={"wait": 0}, headers=trusted).json()["id"] == job["id"]
+    assert job["classification"] == "public"
+    assert c.post("/worker/lease", params={"wait": 0}, headers=unsandboxed).status_code == 204
+    assert c.post("/worker/lease", params={"wait": 0}, headers=sandboxed).json()["id"] == job["id"]
     c.post(f"/agents/{run['id']}/cancel", headers=alice)
 
 

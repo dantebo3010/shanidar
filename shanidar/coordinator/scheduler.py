@@ -34,7 +34,11 @@ def can_answer(job_type: str, model: str, caps: dict, trusted: bool, own_pc: boo
     inside a VM sandbox, the model mounted read-only, no network. So the model must be one that engine has."""
     if job_type not in MODEL_JOB_TYPES or trusted or own_pc:
         return has_model(caps, model)
-    sb = caps.get("sandbox_engine") or {}
+    # Either sandbox will do for AI jobs: the OS sandbox (pinned llama-server, full GPU, self-tested) or the VM one.
+    ai = caps.get("ai_sandbox") or {}
+    if caps.get("isolation_ai") in ("os-sandbox", "vm") and ai.get("kind") == caps.get("isolation_ai"):
+        return model_key(model) in {model_key(m) for m in ai.get("models") or []}
+    sb = caps.get("sandbox_engine") or {}           # workers from before isolation_ai existed
     return caps.get("isolation") == "vm" and model_key(model) in {model_key(m) for m in sb.get("models") or []}
 
 
@@ -66,6 +70,10 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     if (req.get("isolation") == "vm" and not (worker.get("trusted") or own_machine)
             and caps.get("isolation") != "vm"):
         return False, "agent code on a volunteer's PC needs a VM sandbox (this PC has none)"
+    # No GPU for strangers' code on a volunteer's PC: every way a VM shares the owner's GPU (WSL2 GPU-PV, gVisor
+    # nvproxy, Venus) hands the code the host GPU driver, and none is approved yet (docs/gpu-sandbox-research.md).
+    if req.get("isolation") == "vm" and req.get("needs_gpu") and not (worker.get("trusted") or own_machine):
+        return False, "code on a volunteer's PC runs CPU-only (no GPU in the VM sandbox yet)"
     if req.get("target_worker") is not None and req["target_worker"] != worker.get("id"):
         return False, "job is for a specific machine"
     if req.get("exclude_worker") == worker.get("id"):

@@ -15,7 +15,8 @@ Tools (MVP, no internet, nothing runs on the coordinator itself):
   * finish      - ends the run with the final answer
 
 Privacy: a run that can read the user's files sends its model calls as PRIVATE jobs, so file contents only
-ever reach trusted PCs or the user's own (never a volunteer). Runs without file tools stay public for now.
+ever reach trusted PCs or the user's own (never a volunteer). Runs without file tools are public: a volunteer's PC
+answers their model calls only inside its AI sandbox.
 
 Limits: max_steps model calls (hard cap 50) and max_minutes of active time (hard cap 120). Model calls go through
 the normal gateway, so community calls count against the free chat quota exactly like chats do.
@@ -383,11 +384,11 @@ def _gateway_handler(app):
 
 
 def run_is_private(run: dict) -> bool:
-    """Agent MODEL calls stay on trusted PCs or the user's own, for every run (interim rule, 2026-12-12): a
-    volunteer's Ollama runs outside any sandbox, so prompts and answers would pass through the volunteer's own
-    software. Agent CODE is different: it may use volunteers, but only in a VM sandbox (sandbox_placement).
-    Revisit if model inference ever runs inside the sandbox on volunteers."""
-    return True
+    """A run that can read the user's Files keeps its model calls on trusted PCs or the user's own: file contents
+    never go to a volunteer. Without Files its model calls are ordinary community AI jobs (decision 2026-12-21),
+    and a volunteer's PC answers those only inside a sandbox (OS sandbox or VM, scheduler.can_answer), never
+    with its own Ollama. Agent CODE still needs a VM sandbox on volunteers (sandbox_placement)."""
+    return _uses_own_data(run["tools"])
 
 
 async def call_model(app, user: dict, model: str, messages: list, tools: list | None,

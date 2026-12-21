@@ -1,6 +1,7 @@
 """`shanidar worker status|pause|resume|leave`: the PC owner's controls. Everything here is local to the
 owner's PC; only `leave` talks to the coordinator (to deregister)."""
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -22,13 +23,20 @@ def _settings(home: Path) -> dict:
 def ai_jobs_line(cfg: dict, docker="probe") -> str:
     """Whether this PC can take AI jobs from other people, and why not if it can't."""
     try:
-        from shanidar.runner import sandbox, store
+        from shanidar.runner import ossandbox, sandbox, store
         from shanidar.worker import probe
         d = probe.docker_info() if docker == "probe" else docker
-        state = sandbox.readiness(d, [m["name"] for m in store.list_models()], bool(cfg.get("trusted")))
+        os_sb = ossandbox.status(run_if_stale=False)
+        if not os_sb.get("ok") and ossandbox.SYSTEM == "linux":
+            os_sb = {**os_sb, "reason": ossandbox.linux_problem() or os_sb.get("reason")}
+        state = sandbox.readiness(d, [m["name"] for m in store.list_models()], bool(cfg.get("trusted")),
+                                  os_sandbox=os_sb)
     except Exception as e:  # never let this line break `worker status`
         return f"AI jobs from others: unknown ({e})"
-    return f"AI jobs from others: {'yes' if state['ready'] else 'no'} - {state['reason']}"
+    line = f"AI jobs from others: {'yes' if state['ready'] else 'no'} - {state['reason']}"
+    if not os_sb.get("ok") and not cfg.get("trusted") and os.environ.get("SHANIDAR_AI_SANDBOX") != "off":
+        line += f"\n  OS sandbox (AI jobs, full GPU): not in use - {os_sb.get('reason') or 'self-test not passed'}"
+    return line
 
 
 def status(home: Path = HOME, docker="probe") -> str:

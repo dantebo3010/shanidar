@@ -91,9 +91,20 @@ def egress_blocked(image: str, runtime: list[str]) -> bool:
     return "OPEN" not in r.stdout
 
 
-def readiness(docker: dict | None, models: list[str], trusted: bool = False, image_check=None) -> dict:
-    """Can this PC answer AI jobs from OTHER people, and if not, exactly what is missing (in order)."""
+def readiness(docker: dict | None, models: list[str], trusted: bool = False, image_check=None,
+              os_sandbox: dict | None = None) -> dict:
+    """Can this PC answer AI jobs from OTHER people, and if not, exactly what is missing (in order).
+    os_sandbox: the OS sandbox's self-test result (ossandbox.status()); when it passed, Docker isn't needed."""
     image_check = image_check or image_present
+    if os_sandbox and os_sandbox.get("ok") and not trusted:
+        if models:
+            return {"ready": True, "missing": None, "trusted": False, "models": models, "backend": None,
+                    "image_mb": None, "isolation": "os-sandbox", "isolation_detail": "OS sandbox (self-test passed)",
+                    "reason": f"ready: answers others' AI jobs in the OS sandbox, with the full GPU, using "
+                              f"{', '.join(models)}"}
+        return {"ready": False, "missing": "model", "trusted": False, "models": [], "backend": None, "image_mb": None,
+                "isolation": "os-sandbox", "isolation_detail": "OS sandbox (self-test passed)",
+                "reason": "no model downloaded yet: shanidar pull gemma3:4b (3.3 GB)"}
     out = {"ready": False, "missing": None, "trusted": trusted, "models": models, "backend": None, "image_mb": None,
            "isolation": (docker or {}).get("isolation"), "isolation_detail": (docker or {}).get("isolation_detail")}
     if trusted:

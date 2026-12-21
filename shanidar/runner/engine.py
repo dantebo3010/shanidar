@@ -235,13 +235,8 @@ class Engine:
         if "embedding" in meta["caps"]:
             args += ["--embeddings"]
         self.errors.clear()
-        # stdout is discarded and stderr is only kept in memory (errors to report): no prompt is ever written
-        # to disk by us. llama-server logs request metadata, not message content, at its default level.
-        self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                     encoding="utf-8", errors="replace", cwd=str(exe.parent),
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        threading.Thread(target=self._drain, args=(self.proc,), daemon=True).start()
-        self.model, self.url, self.ctx = name, f"http://127.0.0.1:{port}", ctx
+        self.proc, url = self._spawn(args, exe, port, [model_file.parent] + ([mmproj.parent] if mmproj else []))
+        self.model, self.url, self.ctx = name, url, ctx
         self.running_backend = backend if on_gpu else "cpu"
         deadline = time.monotonic() + START_TIMEOUT_S
         while time.monotonic() < deadline:
@@ -258,6 +253,16 @@ class Engine:
             time.sleep(0.25)
         self.stop()
         raise EngineError(f"{name} did not load within {START_TIMEOUT_S:.0f}s")
+    def _spawn(self, args: list[str], exe: Path, port: int, model_dirs: list[Path]):
+        """Start llama-server; returns (process, base URL). The OS-sandbox engine overrides this."""
+        # stdout is discarded and stderr is only kept in memory (errors to report): no prompt is ever written
+        # to disk by us. llama-server logs request metadata, not message content, at its default level.
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace", cwd=str(exe.parent),
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
+        return proc, f"http://127.0.0.1:{port}"
+
     def _drain(self, proc) -> None:
         for line in proc.stderr:
             line = line.rstrip()

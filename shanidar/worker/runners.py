@@ -205,12 +205,20 @@ def sandboxed(ctx) -> bool:
 def model_engine(ctx):
     """The engine for this job. Using one stops the other, so only one model is ever in memory."""
     from shanidar.runner import engine, sandbox
-    if sandboxed(ctx):
-        engine.engine().stop()
-        return sandbox.sandbox(getattr(ctx, "caps", None) or {}, getattr(ctx, "limits", None)), "sandbox"
-    if sandbox._SANDBOX is not None:
-        sandbox._SANDBOX.stop()
-    return engine.engine(), "shanidar"
+    from shanidar.runner.ossandbox import engine as os_engine
+    caps = getattr(ctx, "caps", None) or {}
+    engines = {"shanidar": lambda: engine.engine(),
+               "os-sandbox": lambda: os_engine.engine(),
+               "sandbox": lambda: sandbox.sandbox(caps, getattr(ctx, "limits", None))}
+    if sandboxed(ctx):   # someone else's AI job on a volunteer's PC: a sandbox, never the plain engine
+        want = "os-sandbox" if caps.get("isolation_ai") == "os-sandbox" else "sandbox"
+    else:
+        want = "shanidar"
+    for name, existing in (("shanidar", engine._ENGINE), ("os-sandbox", os_engine._ENGINE),
+                           ("sandbox", sandbox._SANDBOX)):
+        if name != want and existing is not None:
+            existing.stop()                       # one model in memory at a time
+    return engines[want](), want
 
 
 def run_chat(spec: dict, ctx) -> dict:

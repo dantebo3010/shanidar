@@ -10,20 +10,75 @@ effort, see what runs on it: memory, the screen of a debugger, the GPU. Only spe
 hardware (AMD SEV-SNP, Intel TDX, NVIDIA H100 confidential mode) changes that, and ordinary home PCs don't have it.
 So we never say "no one can see it". We say what is true: **isolated in a sandbox, not stored on the volunteer's PC.**
 
-## The two isolation levels
+## Two kinds of sandbox
 
-Each PC reports one, worked out from its Docker setup (`docker info`). Nothing is assumed; without evidence the
-answer is the weaker one. It shows on the **Computers** page.
+There are two kinds of work, and they get two kinds of sandbox:
+
+- **Code** (Run Python, script plugins, Labs): programs someone else wrote. On a volunteer's PC these run only
+  in a **VM sandbox**, the strongest wall we have.
+- **AI jobs** (chat, embeddings, an agent's model calls): these run only Shanidar's own llama-server, a fixed
+  build whose sha256 checksum is pinned in the code, reading a model whose checksum is pinned too. Nobody's
+  program runs; only text goes in and out. On a volunteer's PC these run in an **OS sandbox** (with the full
+  graphics card) or in the VM sandbox.
+
+**An OS sandbox is strong, but weaker than a VM.** It is built from the operating system's own isolation
+features, so it shares the owner's kernel and graphics driver: a bug in either could let a process out. That's
+acceptable for AI jobs, where the only program inside is our pinned llama-server and the input is text. It is
+**not** acceptable for code, so code never uses it.
+
+## The OS sandbox (AI jobs only)
+
+| System | What it uses | Status |
+| --- | --- | --- |
+| **Windows** | An AppContainer (the sandbox Windows uses for its own apps) with **no capabilities** at all: no network, no access to the owner's files, plus a job object that limits the number of processes and stops everything together. Only the model's folder and the llama-server folder are made readable to it (an access-list entry for the sandbox's own identity; no admin rights needed). | Tested on a real PC: the self-test passes and an RTX 3070 answers at full speed from inside it. |
+| **Linux** | bubblewrap: its own empty network namespace (not even loopback to the host), the system read-only, every home folder (and `/root`, `/tmp`) replaced by an empty one, all capabilities dropped; only the model and llama-server folders and the GPU device files (`/dev/dri`, `/dev/kfd`, NVIDIA's) are put back. | Self-test and relay pass under WSL2; CI runs them on every push. Landlock and seccomp filters: **not yet**. |
+| **macOS** | `sandbox-exec` with a profile that denies all outgoing network (also to the Mac's own services), allows only accepting the worker's connection on localhost, and denies reading the home folder except the model and llama-server folders. | Unit-tested; CI runs the self-test on Apple Silicon (first result pending). Not yet tried on a volunteer's Mac, and llama-server's Metal GPU use inside the profile is unverified. |
+
+How the worker talks to llama-server: on Windows and Linux the sandbox has no network at all, so the worker
+can't even reach it over loopback. A small relay inside the sandbox (standard-library Python, `broker.py`)
+carries the worker's connections over the process's stdin/stdout pipes instead. Nothing is opened from the
+sandbox to the PC: we never use `CheckNetIsolation LoopbackExempt` (it needs admin rights and opens loopback in
+both directions). On macOS llama-server accepts the connection on localhost directly; it can't open one.
+
+**The self-test (fail-closed).** Before the first AI job, and again every week, the worker starts a small check
+inside the sandbox. The sandbox is used only if **all** of these come out right:
+
+- it can't reach the internet;
+- it can't connect to a port the worker itself listens on (no way back to the PC);
+- it can't read a test file placed next to the worker's own settings;
+- it **can** read the folder it is meant to read (otherwise the test proves nothing).
+
+If any check fails, or the check gives no answer within a minute, the PC reports no OS sandbox and takes AI
+jobs from others only through the VM sandbox, if it has one. `shanidar sandbox check` runs the self-test again
+and shows each result.
+
+**Ubuntu 24.04 and later** restrict unprivileged user namespaces with AppArmor, and bubblewrap needs them. The
+worker detects this and says so. We **never** ask a volunteer to switch that protection off: such a PC can still
+take AI jobs from others through the VM sandbox (Docker with gVisor or Kata), or just run its owner's own models.
+(Our CI machines switch it off, because they are thrown away after each run.)
+
+A volunteer can turn the OS sandbox off: `SHANIDAR_AI_SANDBOX=off`.
+
+## The VM sandbox and plain containers (code, and AI jobs without an OS sandbox)
+
+Each PC reports one level for code, worked out from its Docker setup (`docker info`). Nothing is assumed;
+without evidence the answer is the weaker one. It shows on the **Computers** page.
 
 | Level | What it is | Typical PCs |
 | --- | --- | --- |
 | **VM sandbox** (`vm`) | The job's container runs inside a virtual machine, or under gVisor, a sandbox kernel that stands in for the real one. Code in the job only ever talks to that VM or sandbox kernel, never to the owner's own operating system. | Windows with Docker Desktop (WSL2 or Hyper-V), any Mac with Docker Desktop/OrbStack/Colima, Linux with gVisor (`runsc`) or Kata Containers installed. |
 | **Container** (`container`) | A normal Docker container. It's separated from the rest of the PC by the operating system, but it shares the owner's kernel: a kernel bug could let a job out. | Linux with plain Docker, Docker inside a WSL2 distribution. |
 
+**Code jobs on volunteers' PCs are CPU-only for now**: no GPU is passed into the VM sandbox for someone else's code
+(why, and the options: [gpu-sandbox-research.md](gpu-sandbox-research.md)).
+
 Every job container also gets: no network, a read-only system, no admin rights, CPU/memory/process limits,
 only its own two empty folders, and only images the PC's owner allows.
 
-## What each level protects, and what it doesn't
+A PC also reports, separately, how it can answer other people's AI jobs: `isolation_ai` is `os-sandbox`,
+`vm` (llama-server in a container in the VM sandbox) or `none`.
+
+## What each one protects, and what it doesn't
 
 **VM sandbox**
 - ✅ The owner's files, programs, accounts and network are out of the job's reach, even through most kernel bugs.
@@ -33,8 +88,15 @@ only its own two empty folders, and only images the PC's owner allows.
 - ❌ It's not perfect: VM escapes are rare but exist. That's why the other limits (no network, read-only, no
   rights) apply as well.
 
+**OS sandbox** (AI jobs only)
+- ✅ No network, no way back to the PC, none of the owner's files readable; checked by the self-test.
+- ✅ Only Shanidar's pinned llama-server runs in it, with a checksum-verified model; no one's code.
+- ❌ It shares the owner's kernel and graphics driver, so it is a thinner wall than a VM. That's why code
+  never runs in it.
+- ❌ Like every sandbox, it does not hide the job from the owner.
+
 **Container**
-- ✅ The same limits as above, enforced by the operating system.
+- ✅ The same limits as the VM sandbox, enforced by the operating system.
 - ❌ It shares the owner's kernel, so it's a thinner wall for the owner than a VM.
 - ❌ Like the VM sandbox, it does not hide the job from the owner.
 
@@ -42,11 +104,11 @@ only its own two empty folders, and only images the PC's owner allows.
 
 | Work | Trusted PCs, or your own PC | Volunteers' PCs |
 | --- | --- | --- |
-| Agent runs that use your **Files** (model calls and code) | yes | **never** |
-| Agent **model calls** (any agent run, for now) | yes | **never**: a volunteer's model software runs outside any sandbox |
+| Anything that uses your **Files** or **Knowledge** (agent runs with Files, their model calls and code) | yes | **never** |
+| Agent **model calls** from runs without Files | yes | only in the **OS sandbox** or the **VM sandbox** |
 | Agent **code** (Run Python, script plugins) from runs without Files | yes, normal rules | only in a **VM sandbox** |
 | Other private work | yes | never |
-| Community chat and embeddings (other people's AI jobs) | yes | only in the **sandboxed engine** (VM sandbox, no network, model read-only) |
+| Community chat and embeddings (other people's AI jobs) | yes | only in the **OS sandbox** or the **VM sandbox** (no network, model read-only); never the volunteer's own Ollama |
 | Other public jobs (code) | yes | yes (containers; agent code only in a VM sandbox) |
 
 ## Nothing is kept on the volunteer's PC
@@ -60,8 +122,9 @@ coordinator, which keeps your chats and agent history; you can also keep your ow
 What this does **not** cover:
 - While a job runs, its data is on that PC (in memory, and in the job's folder), and the owner could look.
 - **Ollama** is a separate program with its own logs. In normal use it doesn't write prompts to disk, but with
-  debug logging switched on it can. Shanidar doesn't control that, which is one reason agent model calls stay
-  off volunteers for now.
+  debug logging switched on it can. Shanidar doesn't control that, which is why other people's AI jobs never
+  go to a volunteer's Ollama: only to Shanidar's own llama-server in a sandbox, whose error lines are kept in
+  memory only.
 - Operating-system features outside our control (swap/page file, crash dumps, backup software) could keep
   fragments of memory.
 

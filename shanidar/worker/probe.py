@@ -238,6 +238,31 @@ def sandbox_caps(caps: dict) -> None:
     caps["sandbox_engine"] = {"backend": backend, "models": models}
 
 
+def ai_sandbox_caps(caps: dict) -> None:
+    """How this PC can answer OTHER people's AI jobs: "os-sandbox" (Shanidar's pinned llama-server in an OS sandbox
+    with the full GPU; only after its self-test proved it closed), "vm" (the Docker VM sandbox), or "none".
+    Code jobs never use the OS sandbox: they still need caps.isolation == "vm"."""
+    if os.environ.get("SHANIDAR_AI_SANDBOX") == "off":
+        kind, models = ("vm", caps["sandbox_engine"]["models"]) if caps.get("sandbox_engine") else ("none", [])
+    else:
+        try:
+            from shanidar.runner import ossandbox, store
+            models = [m["name"] for m in store.list_models()]
+            ok = bool(models) and ossandbox.status().get("ok")
+        except Exception:
+            models, ok = [], False
+        if ok:
+            kind = "os-sandbox"
+        elif caps.get("sandbox_engine"):
+            kind, models = "vm", caps["sandbox_engine"]["models"]
+        else:
+            kind = "none"
+    caps["isolation_ai"] = kind
+    if kind != "none":
+        caps["ai_sandbox"] = {"kind": kind, "models": models,
+                              "gpu": kind == "os-sandbox" and caps.get("accelerator", "none") != "none"}
+
+
 def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench: dict | None = None) -> dict:
     caps = {
         "os": os_name(),
@@ -271,6 +296,7 @@ def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench
         caps["images"] = images
         caps["job_types"].append("batch")
     sandbox_caps(caps)
+    ai_sandbox_caps(caps)
     if bench:
         caps["bench"] = bench
     if job_types is not None:

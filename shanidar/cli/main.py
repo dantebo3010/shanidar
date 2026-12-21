@@ -288,12 +288,15 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
 
     if a.cmd == "sandbox":
         import json as _json
-        from shanidar.runner import sandbox, store as rstore
+        from shanidar.runner import ossandbox, sandbox, store as rstore
         from shanidar.worker import probe
         from shanidar.cli.worker_cmd import _settings
         from shanidar.worker.agent import HOME
         d = probe.docker_info()
-        state = sandbox.readiness(d, [m["name"] for m in rstore.list_models()], bool(_settings(HOME).get("trusted")))
+        # `check` re-runs the OS-sandbox self-test now; otherwise the last result (re-run when a week old)
+        os_sb = ossandbox.selftest() if a.action == "check" else ossandbox.status()
+        state = sandbox.readiness(d, [m["name"] for m in rstore.list_models()], bool(_settings(HOME).get("trusted")),
+                                  os_sandbox=os_sb)
         try:
             if a.action == "pull":
                 if not d or d.get("isolation") != "vm":
@@ -301,14 +304,22 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                 backend = sandbox.backend_for(d)
                 print(f"downloading the AI sandbox ({backend}, about {sandbox.IMAGE_MB[backend] / 1024:.1f} GB) …")
                 sandbox.pull_image(backend)
-                state = sandbox.readiness(d, state["models"], state["trusted"])
+                state = sandbox.readiness(d, state["models"], state["trusted"], os_sandbox=os_sb)
             elif a.action == "check":
+                checks = os_sb.get("checks") or {}
+                print("OS sandbox (AI jobs):", "OK, closed: no internet, no way back to this PC, no reading your files"
+                      if os_sb.get("ok") else f"not usable: {os_sb.get('reason')}")
+                if checks:
+                    print("  checks:", ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in checks.items()))
                 if not d:
-                    sys.exit(state["reason"])
-                image = sandbox.IMAGES[sandbox.backend_for(d)]
-                sandbox.ensure_network()
-                ok = sandbox.egress_blocked(image, ["--runtime", d["vm_runtime"]] if d.get("vm_runtime") else [])
-                print("network isolation:", "OK, the sandbox can't reach the internet" if ok else "FAILED: it can reach the internet")
+                    if not os_sb.get("ok"):
+                        sys.exit(state["reason"])
+                else:
+                    image = sandbox.IMAGES[sandbox.backend_for(d)]
+                    sandbox.ensure_network()
+                    ok = sandbox.egress_blocked(image, ["--runtime", d["vm_runtime"]] if d.get("vm_runtime") else [])
+                    print("Docker sandbox network isolation:",
+                          "OK, it can't reach the internet" if ok else "FAILED: it can reach the internet")
         except sandbox.SandboxError as e:
             sys.exit(f"sandbox {a.action} failed: {e}")
         if a.json:

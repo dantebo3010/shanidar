@@ -64,3 +64,40 @@ jobs:
 
       - name: Download, verify and run a model
         run: uv run python scripts/ci_runner_smoke.py --gpu
+
+  # The OS sandbox for AI jobs, for real on each OS: the fail-closed self-test (no internet, no way back to the
+  # worker, no reading the owner's files, the model readable) and, on Windows/Linux, HTTP through the pipe relay.
+  # Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor, which bubblewrap needs; this throwaway CI VM
+  # lifts that restriction. Real volunteers are never asked to: the worker explains it and uses the VM sandbox instead.
+  ai-sandbox:
+    name: AI sandbox (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: bubblewrap (Linux, CI only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Self-test and relay inside the sandbox
+        env:
+          SHANIDAR_LIVE_SANDBOX: "1"
+        run: uv run pytest tests/test_ossandbox.py -q -p no:cacheprovider -rs

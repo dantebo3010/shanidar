@@ -10,9 +10,11 @@ and how to stop at any time.
   group's **address** (for example `https://shanidar.example.net`). A code works once (or a few times, for a
   lab) and expires after a few days.
 - **uv**, a small tool that installs Python programs. The installer tells you how to get it if it's missing.
-- Optional: **Ollama** (lets your PC answer AI chat questions) and **Docker** (lets it run sandboxed
-  calculations). Without them your PC can still help with light jobs. The installer never installs these for
-  you; it only tells you what's missing and where to get it.
+- Nothing else to answer other members' AI questions: Shanidar downloads its own checksum-verified llama-server
+  and runs it in your system's sandbox (see "The AI sandbox" below). You choose and download the model.
+- Optional: **Docker** (lets it run sandboxed calculations and agents' code) and **Ollama** (only for your own
+  use; other members' questions never go to it). Without them your PC can still help with light jobs. The
+  installer never installs these for you; it only tells you what's missing and where to get it.
 
 ## Join in one command
 
@@ -95,9 +97,9 @@ The installer prints the exact path; on Windows it's `...\Shanidar\venv\Scripts\
 
 ## What runs on your PC
 
-- **AI questions** (chat, embeddings) from other members, but **only inside the AI sandbox** (below), with a
-  model you downloaded yourself (`shanidar pull`). Other people's questions never go to your own Ollama or
-  your own Shanidar runner. Nobody can install models on your PC except you.
+- **AI questions** (chat, embeddings, agents' model calls) from other members, but **only inside an AI
+  sandbox** (below), with a model you downloaded yourself (`shanidar pull`). Other people's questions never go
+  to your own Ollama, or to Shanidar's runner outside the sandbox. Nobody can install models on your PC except you.
 - **Calculations** in a locked **Docker sandbox**, only from images your PC allows (by default just the
   project's own numerical image). The sandbox has **no network access**, can't see your files (only an
   empty folder of its own), has no administrator rights, and is capped to your CPU and memory limits.
@@ -106,30 +108,54 @@ The installer prints the exact path; on Windows it's `...\Shanidar\venv\Scripts\
 
 ## The AI sandbox (to answer other people's AI questions)
 
-Other members' AI questions run on your PC **only** inside the AI sandbox:
-- llama.cpp in a locked container, inside the virtual machine Docker Desktop runs on Windows and Mac (on Linux,
-  inside gVisor or Kata);
-- **no network** except one connection from Shanidar on your own PC, and this is checked before first use;
-- the model folder is visible to it **read-only**, and nothing else of your PC is;
+Other members' AI questions run on your PC **only** inside a sandbox. There are two kinds; your PC uses the
+first one it can:
+
+**1. The OS sandbox (no download, uses your full graphics card).** Shanidar's own llama-server, a fixed build
+whose checksum is checked, runs inside your operating system's sandbox: an AppContainer on Windows, bubblewrap
+on Linux, `sandbox-exec` on macOS. Inside it:
+- **no network at all**, not even a way back to your own PC;
+- **none of your files**: only the model folder and the llama-server folder, read-only;
 - no logs, and **nothing is kept** afterwards.
 
-It's a one-time download, and you're always asked first; it's never downloaded silently:
+Before it's used for anyone's question, and again every week, your PC runs a **self-test** inside it: it must
+fail to reach the internet, fail to reach your PC, fail to read a test file next to your settings, and succeed
+in reading the model folder. If anything comes out wrong, it isn't used. It never needs administrator rights.
 
-| Your PC | Sandbox download | AI speed in the sandbox |
+Honestly: an OS sandbox is strong, but **weaker than a virtual machine**, because it shares your system's kernel
+and graphics driver. That's why it's used **only for AI questions**, where the only program inside is our
+pinned llama-server and only text goes in and out. Other people's **code** never runs in it (below).
+
+**2. The VM sandbox (Docker).** llama.cpp in a locked container inside the virtual machine Docker Desktop runs on
+Windows and Mac (on Linux, inside gVisor or Kata); no network except one connection from Shanidar on your own
+PC (checked before first use); the model folder read-only. It's a one-time download, and you're always asked
+first:
+
+| Your PC | Sandbox download | AI speed in the VM sandbox |
 | --- | --- | --- |
 | NVIDIA graphics card (Docker GPU support) | about 2.5 GB | uses the graphics card |
 | AMD graphics on Windows, any Mac, or no graphics card | about 0.3 GB | processor only (slower) |
 
 ```
-shanidar worker status     # says whether your PC takes AI jobs from others, and what's missing if not
-shanidar sandbox pull      # download the sandbox (asks nothing more: running it is your yes)
-shanidar sandbox check     # proves the sandbox can't reach the internet
-shanidar pull gemma3:4b    # a model for it to answer with (3.3 GB)
+shanidar worker status     # says whether your PC takes AI jobs from others, in which sandbox, or what's missing
+shanidar sandbox check     # runs the OS sandbox self-test again (and checks the Docker sandbox if you have one)
+shanidar sandbox pull      # download the VM sandbox (asks nothing more: running it is your yes)
+shanidar pull gemma3:4b    # a model to answer with (3.3 GB)
 ```
 
-Without the sandbox your PC still helps with other work. It just takes no AI questions from other people.
-If Docker on your PC has **no** virtual-machine layer (plain Docker on Linux), it can't take AI jobs from others
-at all; `shanidar worker status` says so and what would change it.
+**On Ubuntu 24.04 or later**, the system blocks what bubblewrap needs (unprivileged user namespaces, through
+AppArmor). `shanidar worker status` tells you. We won't ask you to switch that protection off: your PC can
+still answer through the VM sandbox, or just run your own models.
+
+To never use the OS sandbox, start the worker with `SHANIDAR_AI_SANDBOX=off`.
+
+Without either sandbox your PC still helps with other work. It just takes no AI questions from other people.
+
+### Code from other people
+
+Calculations and agents' code (Run Python, plugins) from other members run on your PC **only in the VM
+sandbox**, never in the OS sandbox. If your Docker has no virtual-machine layer (plain Docker on Linux), your PC
+takes no one else's agent code.
 
 ## What the group can see about your PC
 
