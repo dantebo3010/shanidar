@@ -986,7 +986,7 @@ td.what { min-width: 10rem; }
     <div class="dlg-body">
       <label class="field full"><span>Task</span><textarea id="ag-goal" rows="4" placeholder="Compute the first 20 prime numbers with Python and tell me their sum."></textarea></label>
       <label class="field full"><span>Model</span><select id="ag-model"></select><small id="ag-model-help">Pick a model that supports tools, such as qwen2.5:7b or llama3.1:8b.</small></label>
-      <div class="field full"><span>Tools it may use</span><div id="ag-tools" style="display:grid;gap:var(--s2)"></div><small>Code and plugins run in a sandbox on trusted computers, with no internet access.</small><small id="ag-py-hint" hidden>Working with numbers in your data? Tick Run Python so the agent calculates them instead of guessing.</small></div>
+      <div class="field full"><span>Tools it may use</span><div id="ag-tools" style="display:grid;gap:var(--s2)"></div><small>Code and plugins run in a sandbox with no internet access: on trusted computers, or in a volunteer’s VM sandbox, without the graphics card, when the task doesn’t use your files.</small><small id="ag-py-hint" hidden>Working with numbers in your data? Tick Run Python so the agent calculates them instead of guessing.</small></div>
       <label class="field"><span>Max steps</span><input id="ag-steps" type="number" min="1" max="50" value="15" inputmode="numeric"><small>Each model call is one step.</small></label>
       <label class="field"><span>Time limit (minutes)</span><input id="ag-minutes" type="number" min="1" max="120" value="20" inputmode="numeric"></label>
       <p class="err full" id="ag-err" role="alert"></p>
@@ -1018,14 +1018,15 @@ td.what { min-width: 10rem; }
   <div class="share-body">
     <div class="facts">
       <section><h3>What runs on your PC</h3><ul>
-        <li>AI chats and embeddings from other members, answered by the models in your Ollama.</li>
+        <li>AI chats and embeddings from other members, answered by Shanidar’s own checksum-checked AI engine inside a sandbox: an <b>OS sandbox</b> that uses your full graphics card, or a VM sandbox. No network, none of your files, and the model is read-only. Your Ollama is for your own use only.</li>
         <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access.</li>
-        <li>Sandboxed code from agent tasks that don't use anyone's files (in a VM sandbox; nothing kept afterwards).</li>
+        <li>Sandboxed code from agent tasks that don't use anyone's files. Other members' code runs only in the VM sandbox, and without your graphics card; never in the OS sandbox. Nothing is kept afterwards.</li>
         <li>Only public work. Private files, and agent tasks or plugin runs that use them, never come to volunteer PCs.</li></ul></section>
       <section><h3>What we can't see</h3><ul>
         <li>Your files, browsing, apps, or anything outside the jobs your PC runs.</li>
         <li>We receive only a hardware summary (CPU, memory, GPU, system, installed models), whether the PC is free, and job results.</li>
-        <li>A sandbox protects your PC from the job, but it doesn't hide the job from you as the PC's owner. That's why private work never comes to volunteer PCs.</li></ul></section>
+        <li>A sandbox protects your PC from the job, but it doesn't hide the job from you as the PC's owner. That's why private work never comes to volunteer PCs.</li>
+        <li>An OS sandbox is strong but weaker than a VM; it's used for AI jobs only.</li></ul></section>
       <section><h3>Your PC comes first</h3><ul>
         <li>Choose how many CPUs, how much memory, GPU on or off, and which hours, in <code>limits.json</code>. Changes apply within seconds.</li>
         <li>When memory runs low, your PC stops taking AI jobs by itself.</li></ul></section>
@@ -1934,12 +1935,14 @@ async function renderNetwork() {
     else bits.push('<span class="faint">CPU only</span>');
     if (c.cpu_cores) bits.push(`<span class="faint">${c.cpu_cores} cores</span>`);
     if (c.os) bits.push(`<span class="faint">${esc({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', macos: 'macOS' }[String(c.os).toLowerCase()] || c.os)}</span>`);
-    if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates sandboxed jobs')}">${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'Container' : c.isolation)}</span>`); }
-    // AI sandbox: how a volunteer PC may answer other people's AI jobs. Trusted PCs use their normal engine.
+    // Code jobs: c.isolation ("vm" | "container"). AI jobs from others: c.isolation_ai ("os-sandbox" | "vm" | "none").
+    if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates other people’s code jobs')}">Code: ${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'container' : c.isolation)}</span>`); }
     if (!w.trusted && w.state !== 'left') {
-      const se = c.sandbox_engine;
-      bits.push(se ? `<span class="chip ok-chip" title="${esc('Can answer other people’s AI jobs inside its VM sandbox. Models: ' + ((se.models || []).join(', ') || 'none yet'))}">AI sandbox ready (${se.backend === 'cuda' ? 'GPU' : 'CPU only'})</span>`
-        : `<span class="chip off-chip" title="Its owner can add one with: shanidar sandbox pull (about 0.3 GB CPU-only, 2.5 GB for NVIDIA GPUs). shanidar worker status shows what’s missing.">No AI sandbox: takes no AI jobs from others</span>`);
+      const ai = c.ai_sandbox, kind = c.isolation_ai || (c.sandbox_engine ? 'vm' : 'none');   // older workers report only sandbox_engine
+      const models = (ai?.models || c.sandbox_engine?.models || []).join(', ') || 'none yet';
+      if (kind === 'os-sandbox') bits.push(`<span class="chip ok-chip" title="${esc('Answers other people’s AI jobs with Shanidar’s pinned llama-server in an OS sandbox: no network, none of the owner’s files, model read-only. An OS sandbox is strong but weaker than a VM; it’s used for AI jobs only. Models: ' + models)}">AI jobs: OS sandbox (${ai?.gpu ? 'full GPU' : 'CPU only'})</span>`);
+      else if (kind === 'vm') bits.push(`<span class="chip ok-chip" title="${esc('Answers other people’s AI jobs inside its VM sandbox: no network, model read-only. Models: ' + models)}">AI jobs: VM sandbox</span>`);
+      else bits.push(`<span class="chip off-chip" title="Takes no AI jobs from other people. shanidar worker status shows why the OS sandbox isn’t in use, and shanidar sandbox check runs its self-test again.">AI jobs: none, own use only</span>`);
     }
     const lim = limitsText(c.owner_limits);
     return bits.join(' · ') + (lim ? `<span class="lim">${esc(lim)}</span>` : ''); };
@@ -2129,7 +2132,7 @@ agDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => agDlg.clos
 function syncAgModel() {
   const m = $('#ag-model').value;
   const files = $$('#ag-tools input:checked').some(x => x.value.startsWith('workspace:'));
-  $('#ag-model-help').textContent = m.startsWith('community/') ? (files ? 'Because this task can read your files, it runs only on trusted computers or your own PC, never on volunteers’ computers. Each step counts toward your free chats.' : 'This task’s AI runs on trusted computers or your own PC. Code it runs may use a volunteer’s VM sandbox, isolated and not kept on their PC afterwards, but a PC’s owner can still see it while it runs, so don’t include private information in code or data. Each step counts toward your free chats.') :
+  $('#ag-model-help').textContent = m.startsWith('community/') ? (files ? 'Because this task can read your files, it runs only on trusted computers or your own PC, never on volunteers’ computers. Each step counts toward your free chats.' : 'This task’s AI may run on a volunteer’s PC, isolated in a sandbox, not stored on the volunteer’s PC. Code it runs there uses only a VM sandbox, without the graphics card. A PC’s owner could still see the work while it runs, so don’t include private information in the task, code or data. Each step counts toward your free chats.') :
     m.startsWith('local/') ? 'Runs on your own PC: private, and free.' : m ? 'Runs with your own provider key; the provider bills you.' : '';
   const py = $('#ag-tools input[value="run_python"]');
   $('#ag-py-hint').hidden = !py || py.checked;
@@ -2441,7 +2444,7 @@ async function renderPilot(force) {
                    tile('Community · Provider', `${pct(W.community)} · ${pct(W.provider)}`, `${n(A.where?.community)} · ${n(A.where?.provider)} requests`, D.where)]) +
     sec('Volunteer PCs', [tile('PCs', n(V.pcs), `${n(V.pcs_joined)} joined in this period`, D.scope),
                           tile('Online now', n(V.pcs_online_now), ''),
-                          tile('With AI sandbox', n(V.pcs_with_ai_sandbox), 'can take AI jobs from others', 'Volunteer PCs with a VM sandbox and its models downloaded (shanidar sandbox pull)'),
+                          tile('With AI sandbox', n(V.pcs_with_ai_sandbox), 'can take AI jobs from others', 'Volunteer PCs that can answer others’ AI jobs in an OS sandbox or a VM sandbox, with a model downloaded'),
                           tile('Online-hours', n(V.online_hours), `counted since ${PILOT_SINCE_HOURS}`, D.online_hours)]) +
     sec('Reliability', [tile('Jobs', n(R.jobs), ''),
                         tile('Moved after a PC failed', n(R.jobs_moved_after_pc_failure), R.jobs_moved_after_pc_failure ? `${n(R.of_which_succeeded)} then succeeded` : '', D.jobs_moved_after_pc_failure),
@@ -2554,7 +2557,7 @@ shareDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => shareDl
 function openShare() {
   $('#share-steps').innerHTML = `
     <li><b>Get a join code.</b> ${ME?.is_admin ? `<span>Create one here; each code can be limited to a number of PCs and expires on its own.</span> <button class="btn sm" type="button" id="share-mk">${ICON('plus')}Create a join code</button>` : '<span>Ask an admin of this Shanidar for one. A code works once (or a few times) and expires.</span>'}</li>
-    <li><b>Install the tools.</b> <span><a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener">uv</a> is required. <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> lets your PC answer AI chats, and <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Docker</a> lets it run sandboxed jobs. Both are optional; the installer tells you what's missing and never installs system software itself.</span></li>
+    <li><b>Install the tools.</b> <span><a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener">uv</a> is required. On most PCs, other members’ AI questions are answered in Shanidar’s own OS sandbox, with no Docker needed. <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> runs models for your own use, and <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Docker</a> lets your PC run sandboxed code jobs. Both are optional; <code>shanidar worker status</code> says which sandbox your PC uses, and the installer tells you what's missing and never installs system software itself.</span></li>
     <li><b>Run the installer</b> in a terminal, with your code instead of <code>&lt;CODE&gt;</code>:${installHTML('', 'share')}</li>
     <li><b>Start sharing</b> with <code>start-worker</code> in the folder the installer prints. It never starts on its own at login.</li>`;
   wireInstall($('#share-steps'), '');
