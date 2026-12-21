@@ -337,6 +337,51 @@ details.adv .dlg-sub { display: grid; grid-template-columns: repeat(2, minmax(0,
 
 /* ===== files ===== */
 .fs-panel { min-height: 320px; }
+/* knowledge */
+.kn-sec { padding: var(--s4) var(--s5); border-top: 1px solid var(--line); }
+#kn-status:not([hidden]) { padding-top: 0; border-top: 0; }
+#kn-status .note-warn { margin-top: 0; font-size: var(--t-sm); }
+.note-warn.bad { color: var(--bad); background: var(--bad-bg); }
+.kn-prog { display: grid; gap: 6px; font-size: var(--t-sm); }
+.kn-prog-t { display: flex; justify-content: space-between; gap: var(--s3); }
+.kn-prog .track { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.kn-prog .fill { height: 100%; background: var(--key); transition: width .3s linear; }
+.kn-prog p { font-size: var(--t-xs); }
+.kn-ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); min-width: 0; }
+.kn-row > * { min-width: 0; }
+.kn-label { font-weight: 600; }
+.kn-ask textarea { height: auto; min-height: 64px; padding: 10px; resize: vertical; line-height: 1.5; }
+.kn-row { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; justify-content: space-between; }
+.kn-model { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--muted); min-width: 0; flex: 0 1 auto; }
+.kn-model span { white-space: nowrap; }
+.kn-model select { width: auto; max-width: 320px; min-width: 0; height: 32px; font-size: var(--t-sm); }
+@media (max-width: 520px) { .kn-model { flex: 1 1 100%; } .kn-model select { flex: 1 1 0; width: 0; max-width: none; } .kn-row .btn { flex: 1; } }
+.kn-priv { display: flex; gap: var(--s2); align-items: flex-start; font-size: var(--t-xs); color: var(--muted); }
+.kn-priv .ico { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.kn-qa { display: grid; gap: var(--s3); }
+.kn-question { font-weight: 600; }
+.kn-a { line-height: 1.65; font-size: 15px; overflow-wrap: anywhere; }
+.kn-a > * + * { margin-top: .6em; }
+.kn-meta { font-size: var(--t-xs); }
+.cite { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; margin-inline: 1px; vertical-align: 2px; border: 0; border-radius: 6px; background: var(--sel); color: var(--key-text); font: 600 11px/1 var(--f-mono); cursor: pointer; }
+.cite:hover { background: var(--key); color: #fff; }
+.cite.static { cursor: default; flex: none; }
+.cite.static:hover { background: var(--sel); color: var(--key-text); }
+.kn-srcs h4, .kn-more summary { font-size: var(--t-xs); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.kn-more summary { cursor: pointer; }
+.kn-srcs ol, .kn-more ol { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: var(--s2); }
+.kn-src { border: 1px solid var(--line); border-radius: var(--r-sm); padding: var(--s2) var(--s3); transition: box-shadow .3s, border-color .3s; }
+.kn-src.hi { border-color: var(--key); box-shadow: 0 0 0 3px color-mix(in srgb, var(--key) 22%, transparent); }
+.kn-src-h { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--s2); font-size: var(--t-sm); }
+.kn-src-h .linkish { font-weight: 500; overflow-wrap: anywhere; text-align: start; }
+.kn-src blockquote { margin: 6px 0 0; padding-inline-start: var(--s3); border-inline-start: 3px solid var(--line-2); color: var(--fg-2); font-size: var(--t-sm); line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
+.kn-none { border: 1px dashed var(--line-2); border-radius: var(--r-sm); padding: var(--s3) var(--s4); display: grid; gap: 6px; font-size: var(--t-sm); }
+.kn-none b { font-size: 15px; }
+.kn-files summary { cursor: pointer; font-weight: 500; font-size: var(--t-sm); }
+.kn-fl { list-style: none; margin: var(--s3) 0 0; padding: 0; display: grid; gap: var(--s2); }
+.kn-fl li { display: flex; flex-wrap: wrap; gap: 4px var(--s2); align-items: center; font-size: var(--t-sm); }
+.kn-fl .linkish { font-weight: 500; overflow-wrap: anywhere; text-align: start; }
+.kn-note { flex-basis: 100%; font-size: var(--t-xs); }
 .fs-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: var(--s3); padding: var(--s5) var(--s5) var(--s4); }
 .fs-top p { font-size: var(--t-sm); margin-top: 4px; max-width: 60ch; }
 .fs-tools { display: flex; gap: var(--s2); align-items: center; margin-inline-start: auto; }
@@ -657,6 +702,7 @@ td.what { min-width: 10rem; }
     <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
     <symbol id="i-agent" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01M2 13v3M22 13v3"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v15a2 2 0 0 0-2-2H2zM22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v15a2 2 0 0 1 2-2h8z"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/></symbol>
     <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 10v10"/></symbol>
@@ -695,6 +741,7 @@ td.what { min-width: 10rem; }
       <a href="#labs" data-view="labs"><svg class="ico" aria-hidden="true"><use href="#i-labs"/></svg>Labs</a>
       <a href="#agents" data-view="agents"><svg class="ico" aria-hidden="true"><use href="#i-agent"/></svg>Agents</a>
       <a href="#files" data-view="files"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>Files</a>
+      <a href="#knowledge" data-view="knowledge"><svg class="ico" aria-hidden="true"><use href="#i-book"/></svg>Knowledge</a>
       <a href="#plugins" data-view="plugins"><svg class="ico" aria-hidden="true"><use href="#i-plug"/></svg>Plugins</a>
       <a href="#jobs" data-view="jobs"><svg class="ico" aria-hidden="true"><use href="#i-jobs"/></svg>Jobs</a>
       <div class="group">Network</div>
@@ -719,7 +766,7 @@ td.what { min-width: 10rem; }
         <span class="tr"><span id="top-credits"></span><button class="icon-btn" type="button" id="logout-sm" aria-label="Sign out"><svg class="ico" aria-hidden="true"><use href="#i-out"/></svg></button></span>
       </div>
       <nav aria-label="Main">
-        <a href="#chat" data-view="chat">Chat</a><a href="#labs" data-view="labs">Labs</a><a href="#agents" data-view="agents">Agents</a><a href="#files" data-view="files">Files</a><a href="#plugins" data-view="plugins">Plugins</a><a href="#jobs" data-view="jobs">Jobs</a><a href="#network" data-view="network">Computers</a><a href="#credits" data-view="credits">Credits</a><a href="#connections" data-view="connections">Connections</a>
+        <a href="#chat" data-view="chat">Chat</a><a href="#labs" data-view="labs">Labs</a><a href="#agents" data-view="agents">Agents</a><a href="#files" data-view="files">Files</a><a href="#knowledge" data-view="knowledge">Knowledge</a><a href="#plugins" data-view="plugins">Plugins</a><a href="#jobs" data-view="jobs">Jobs</a><a href="#network" data-view="network">Computers</a><a href="#credits" data-view="credits">Credits</a><a href="#connections" data-view="connections">Connections</a>
       </nav>
     </header>
 
@@ -782,6 +829,20 @@ td.what { min-width: 10rem; }
         <div class="panel fs-panel" id="fs-detail"></div>
       </div>
       <input type="file" id="fs-input" multiple hidden>
+    </section>
+
+    <section class="view" id="view-knowledge" aria-label="Knowledge">
+      <div class="head">
+        <div><h1>Knowledge</h1><p>Ask questions about your own documents. Shanidar answers only from your files and shows where each answer came from, so you can check it.</p></div>
+        <button class="btn primary" type="button" id="kn-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New collection</button>
+      </div>
+      <div class="labs">
+        <div class="panel runs">
+          <div class="runs-head"><span>Collections</span><span class="num faint" id="kn-count"></span></div>
+          <ul class="run-list" id="kn-list"></ul>
+        </div>
+        <div class="panel fs-panel" id="kn-detail"></div>
+      </div>
     </section>
 
     <section class="view" id="view-plugins" aria-label="Plugins">
@@ -979,6 +1040,18 @@ td.what { min-width: 10rem; }
   </div>
 </dialog>
 
+<dialog id="kn-dialog" aria-labelledby="kn-title">
+  <form id="kn-form-new" novalidate>
+    <div class="dlg-head"><div><h2 id="kn-title">New collection</h2><p>A collection is a set of your documents that you can ask questions about. Shanidar reads the text in a workspace’s files, then answers from them, with sources.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-body">
+      <label class="field full"><span>Name</span><input id="kn-name" maxlength="80" placeholder="e.g. Clinic guidelines, or Biology 101 notes" autocomplete="off"></label>
+      <label class="field full"><span>Documents from</span><select id="kn-ws"></select><small>All files in this workspace are included. Text, Markdown, PDF and CSV files can be read; scanned PDFs without text can’t yet. Add or change files later and press “Read files again”.</small></label>
+      <p class="kn-priv full"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>Your documents stay on trusted computers or your own PC, never on volunteers’ computers.</span></p>
+      <p class="err full" id="kn-err" role="alert"></p>
+    </div>
+    <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit" id="kn-submit">Create and read files</button></div>
+  </form>
+</dialog>
 <dialog id="inv-dialog" aria-labelledby="inv-title">
   <form id="inv-form" novalidate>
     <div class="dlg-head"><div><h2 id="inv-title">New invite codes</h2><p>Each person uses one code once to create an account. Their account is counted in the pilot’s numbers, never named.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -1134,8 +1207,8 @@ const status = st => { const [c, w] = STATE[st] || ['', st]; return `<span class
 const RUNNING = ['leased', 'running', 'queued', 'released'];
 
 /* routing */
-const VIEWS = ['chat', 'labs', 'agents', 'files', 'plugins', 'jobs', 'network', 'credits', 'connections'];
-const TITLES = { labs: 'Labs', agents: 'Agents', files: 'Files', plugins: 'Plugins', jobs: 'Jobs', network: 'Computers', credits: 'Credits', connections: 'Connections' };
+const VIEWS = ['chat', 'labs', 'agents', 'files', 'knowledge', 'plugins', 'jobs', 'network', 'credits', 'connections'];
+const TITLES = { labs: 'Labs', agents: 'Agents', files: 'Files', knowledge: 'Knowledge', plugins: 'Plugins', jobs: 'Jobs', network: 'Computers', credits: 'Credits', connections: 'Connections' };
 let view = 'chat';
 function route() {
   const h = location.hash.slice(1);
@@ -1277,6 +1350,7 @@ async function send() {
   inner.appendChild(m); scrollDown(true);
   const ans = m.querySelector('.answer'), where = m.querySelector('.where');
   const model = $('#model').value, t0 = performance.now();
+  if (model.startsWith('knowledge:')) { await sendKnowledge(+model.slice(10), text, m, ans, where, t0); return; }
   let acc = '', raf = 0, stopped = false;
   const paint = () => { raf = 0; ans.innerHTML = md(acc); scrollDown(); };
   controller = new AbortController(); setSending(true);
@@ -1302,6 +1376,27 @@ async function send() {
     m.querySelector('[data-copy-msg]')?.addEventListener('click', e => copyText(acc, e.currentTarget));
     scrollDown();
   }
+}
+/* Chat with a Knowledge collection: one question per call (no memory of earlier questions yet) */
+let knChatN = 0;
+async function sendKnowledge(id, text, m, ans, where, t0) {
+  const name = ($('#model').selectedOptions[0]?.textContent || '').replace(/^Knowledge: /, '') || 'your documents';
+  where.textContent = 'Looking through your documents…';
+  controller = new AbortController(); setSending(true);
+  try {
+    const r = await fetch(`/knowledge/${id}/ask`, { method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY }, body: JSON.stringify({ question: text }) });
+    if (r.status === 401) { showAuth(); throw new Error('Please sign in'); }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Request failed (' + r.status + ')');
+    ans.classList.remove('typing'); ans.innerHTML = knAnswerHTML(d, 'c' + (++knChatN));
+    history.push({ role: 'assistant', content: d.answer || '' });
+    const by = d.model ? (d.model.split('/').slice(1).join('/') || d.model) : '';
+    m.querySelector('.msg-meta').innerHTML = `<span>${esc(['Knowledge: ' + name, by, ((performance.now() - t0) / 1000).toFixed(1) + ' s'].filter(Boolean).join(' · '))}</span><span class="faint">Answers come only from your documents. Each question is answered on its own.</span>`;
+  } catch (e) {
+    ans.classList.remove('typing');
+    ans.innerHTML = e.name === 'AbortError' ? '<p class="faint">Stopped.</p>' : `<p class="err">${esc(/nothing indexed/i.test(e.message) ? 'Shanidar hasn’t read any of these files yet. Open Knowledge and read the files first.' : sentence(e.message))}</p>`;
+    history.pop(); where.textContent = 'Knowledge: ' + name;
+  } finally { controller = null; setSending(false); scrollDown(); refreshMe().catch(() => {}); }
 }
 inner.addEventListener('click', e => { const b = e.target.closest('[data-copy-code]'); if (b) copyText(b.closest('pre').querySelector('code').textContent, b); });
 async function gatewayChat(model, messages, onText, signal) {
@@ -1343,10 +1438,13 @@ async function loadModels(force) {
     const g = p === 'local' ? 'Your PC · free, private' : p === 'community' ? 'Community computers' : p;
     (groups[g] ||= []).push(id);
   }
+  window.knModels = ms;
+  let kn = []; try { kn = (await api('/knowledge')).filter(c => c.state === 'ready' || c.files_indexed > 0); } catch {}
   const sel = $('#model'), cur = sel.value || store.get('shanidar_model');
   const order = Object.keys(groups).sort((a, b) => (b.startsWith('Your') - a.startsWith('Your')) || (b.startsWith('Comm') - a.startsWith('Comm')) || a.localeCompare(b));
-  sel.innerHTML = ms.length ? order.map(g => `<optgroup label="${esc(g)}">${groups[g].map(id => `<option value="${esc(id)}">${esc(id.split('/').slice(1).join('/'))}</option>`).join('')}</optgroup>`).join('') : '<option value="">No models available</option>';
-  if (ms.includes(cur)) sel.value = cur;
+  sel.innerHTML = (ms.length ? order.map(g => `<optgroup label="${esc(g)}">${groups[g].map(id => `<option value="${esc(id)}">${esc(id.split('/').slice(1).join('/'))}</option>`).join('')}</optgroup>`).join('') : '<option value="">No models available</option>')
+    + (ms.length && kn.length ? `<optgroup label="Your documents · answers with sources">${kn.map(c => `<option value="knowledge:${c.id}">Knowledge: ${esc(c.name)}</option>`).join('')}</optgroup>` : '');
+  if (ms.includes(cur) || kn.some(c => 'knowledge:' + c.id === cur)) sel.value = cur;
   sel.disabled = !ms.length;
   const was = noModels; noModels = !ms.length;
   if (was !== noModels && inner.querySelector('.welcome')) welcome();
@@ -1360,6 +1458,158 @@ $('#prompt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shif
 $('#send').onclick = send;
 $('#newchat').onclick = () => { if (controller) controller.abort(); history.length = 0; welcome(); $('#prompt').focus(); };
 welcome();
+
+/* knowledge: ask questions about your own documents, answers with sources */
+let knList = [], knSel = (() => { const v = +store.get('shanidar_kn_sel', '0'); return v || null; })(), knDetail = null, knSig = '', knBuiltFor = null;
+const knAnswers = {};   // collection id -> [{q, r | err, at}] for this visit (newest first); not stored anywhere
+const KN_STATE = { new: ['wait', 'Not read yet'], indexing: ['run', 'Reading files'], ready: ['ok', 'Ready'], error: ['bad', 'Problem'] };
+const KN_FILE = { indexed: ['ok', 'Read'], skipped: ['', 'Skipped'], error: ['bad', 'Couldn’t read'] };
+const knReadable = c => (c.files_indexed || 0) > 0;
+function knStatusHTML(c) {
+  if (c.state === 'indexing') {
+    const p = c.progress || {}, done = p.files_done || 0, total = p.files_total || 0;
+    return `<div class="kn-prog" role="status"><div class="kn-prog-t"><b>Reading your files…</b><span class="faint num">${total ? `${done} of ${total}` : ''}</span></div><div class="track"><div class="fill" style="width:${total ? Math.round(done / total * 100) : 8}%"></div></div><p class="faint">You can leave this page. Questions work as soon as the first files are read.</p></div>`;
+  }
+  if (c.state === 'new') return `<p class="note-warn">${ICON('info')}<span>Shanidar hasn’t read these files yet. Press <b>Read files</b> to start.</span></p>`;
+  if (c.state === 'error') return `<p class="note-warn bad">${ICON('info')}<span>Reading stopped: ${esc(sentence(c.error || 'something went wrong'))}${knReadable(c) ? ' Questions still use the files that were read before.' : ''} Try <b>Read files again</b> in a moment.</span></p>`;
+  if (!knReadable(c)) return `<p class="note-warn">${ICON('info')}<span>None of these files could be read. Shanidar can read text, Markdown, PDF and CSV files with text in them. Add some to the workspace, then press <b>Read files again</b>.</span></p>`;
+  return '';
+}
+function knModelOptions(sel) {
+  // the answer model: the server's default unless the person picks one
+  const ms = (window.knModels || []).filter(id => !/minilm|embed|nomic|bge-/i.test(id));
+  const own = ms.filter(id => id.startsWith('local/')), com = ms.filter(id => id.startsWith('community/')), prov = ms.filter(id => !/^(local|community)\//.test(id));
+  const o = id => `<option value="${esc(id)}" ${id === sel ? 'selected' : ''}>${esc(id.split('/').slice(1).join('/') || id)}</option>`;
+  return `<option value="">Recommended (qwen2.5:7b on trusted computers)</option>`
+    + (own.length ? `<optgroup label="Your PC">${own.map(o).join('')}</optgroup>` : '')
+    + (com.length ? `<optgroup label="Trusted computers">${com.map(o).join('')}</optgroup>` : '')
+    + (prov.length ? `<optgroup label="Your API keys (sends parts of your documents to the provider)">${prov.map(o).join('')}</optgroup>` : '');
+}
+/* one answer, with [n] markers turned into buttons that point at its sources */
+function knAnswerHTML(r, key) {
+  if (!r.found) return `<div class="kn-none"><b>Not in your documents</b><p>${esc(r.answer || 'I couldn’t find this in your documents.')}</p><p class="faint">Shanidar answers only from the files in this collection, so it won’t guess. Try other words, or add a document that covers this and read the files again.</p></div>`;
+  const cites = [...(r.citations || [])].sort((a, b) => (b.cited - a.cited) || (a.n - b.n));
+  const nums = new Set(cites.map(c => c.n));
+  const body = md(r.answer || '').replace(/\[(\d{1,2})\]/g, (m, n) => nums.has(+n) ? `<button type="button" class="cite" data-cite="${key}:${n}" aria-label="Source ${n}">${n}</button>` : m);
+  const src = c => `<li class="kn-src" id="src-${key}-${c.n}"><div class="kn-src-h"><span class="cite static" aria-hidden="true">${c.n}</span><button type="button" class="linkish" data-kn-file="${c.file_id}">${esc(c.file)}</button>${c.loc ? `<span class="faint">· ${esc(c.loc)}</span>` : ''}</div><blockquote>${esc(String(c.excerpt || '').replace(/^#{1,6}\s+/gm, '').trim())}${c.excerpt?.length >= 300 ? '…' : ''}</blockquote></li>`;
+  const used = cites.filter(c => c.cited), other = cites.filter(c => !c.cited);
+  return `<div class="kn-a">${body}</div>
+    ${used.length ? `<div class="kn-srcs"><h4>Sources</h4><ol>${used.map(src).join('')}</ol></div>` : ''}
+    ${other.length ? `<details class="kn-more"${used.length ? '' : ' open'}><summary>${used.length ? 'Other passages it looked at' : 'Passages it used'} (${other.length})</summary><ol>${other.map(src).join('')}</ol></details>` : ''}`;
+}
+document.addEventListener('click', async e => {
+  const c = e.target.closest('[data-cite]');
+  if (c) {
+    const [key, n] = c.dataset.cite.split(':'), li = document.getElementById(`src-${key}-${n}`);
+    if (li) { li.closest('details')?.setAttribute('open', ''); li.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); li.classList.remove('hi'); void li.offsetWidth; li.classList.add('hi'); }
+    return;
+  }
+  const f = e.target.closest('[data-kn-file]');
+  if (f) { try { openPreview(await api('/files/' + f.dataset.knFile)); } catch (ex) { toast(/not found|404/i.test(ex.message) ? 'That file isn’t in your workspace any more.' : sentence(ex.message), true); } }
+});
+async function renderKnowledge(first) {
+  if (first && !$('#kn-list').children.length) $('#kn-list').innerHTML = [1, 2].map(() => '<li style="padding:12px"><span class="skel" style="width:70%"></span></li>').join('');
+  knList = await api('/knowledge');
+  if (!knSel || !knList.some(c => c.id === knSel)) knSel = knList[0]?.id || null;
+  knDetail = knSel ? await api('/knowledge/' + knSel) : null;
+  const sig = JSON.stringify([knSel, knList, knDetail]);
+  if (sig === knSig && !first) return;
+  knSig = sig;
+  $('#kn-count').textContent = knList.length || '';
+  $('#kn-list').innerHTML = knList.map(c => { const [cls, word] = KN_STATE[c.state] || ['', c.state];
+    return `<li><button type="button" data-kn="${c.id}" aria-current="${c.id === knSel}"><span class="n">${esc(c.name)}</span><span class="a"><span class="status ${cls}">${esc(word)}</span></span><span class="m">${c.files_indexed || 0} of ${c.files || 0} files read</span></button></li>`; }).join('');
+  $$('#kn-list [data-kn]').forEach(b => b.onclick = () => { knSel = +b.dataset.kn; store.set('shanidar_kn_sel', String(knSel)); knSig = ''; renderKnowledge(); });
+  const box = $('#kn-detail'), c = knDetail;
+  if (!c) {
+    knBuiltFor = null;
+    box.innerHTML = `<div class="empty">${MARK()}<h3>Ask questions about your own documents</h3><p>Make a collection from one of your workspaces: lecture notes, guidelines, reports or a syllabus. Shanidar reads the files, then answers your questions from them and shows where each answer came from.</p><button class="btn primary" type="button" data-kn-new>${ICON('plus')}New collection</button></div>`;
+    return;
+  }
+  if (!fsList?.length) { try { fsList = await api('/files/workspaces'); } catch {} }
+  const ws = (fsList || []).find(w => w.id === c.workspace_id);
+  if (knBuiltFor !== c.id && !window.knModels) { try { window.knModels = (await api('/v1/models')).data.map(m => m.id); } catch { window.knModels = []; } }
+  if (knBuiltFor !== c.id) {
+    knBuiltFor = c.id;
+    box.innerHTML = `<div class="fs-top" id="kn-head"></div><div id="kn-status" class="kn-sec"></div>
+      <form class="kn-sec kn-ask" id="kn-form" novalidate>
+        <label for="kn-q" class="kn-label">Ask a question</label>
+        <textarea id="kn-q" rows="2" maxlength="2000" placeholder="For example: What does the guideline say about follow-up visits?"></textarea>
+        <div class="kn-row"><label class="kn-model"><span>Answer with</span><select id="kn-model">${knModelOptions(store.get('shanidar_kn_model', ''))}</select></label><button class="btn primary" type="submit" id="kn-ask">Ask</button></div>
+        <p class="note-warn" id="kn-prov" hidden>${ICON('info')}<span>This model belongs to an outside company. The parts of your documents that match your question are sent to it with your own key.</span></p>
+        <p class="kn-priv">${ICON('info')}<span>Your documents stay on trusted computers or your own PC. Answers come only from your files, with sources. AI can still misread, so check the sources for anything important.</span></p>
+      </form>
+      <div id="kn-answers"></div>
+      <details class="kn-sec kn-files" id="kn-files"><summary></summary><div id="kn-file-list"></div></details>`;
+    const sync = () => { const v = $('#kn-model').value; $('#kn-prov').hidden = !v || /^(local|community)\//.test(v); };
+    $('#kn-model').onchange = () => { store.set('shanidar_kn_model', $('#kn-model').value); sync(); }; sync();
+    $('#kn-q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#kn-form').requestSubmit(); } });
+    $('#kn-form').onsubmit = e => { e.preventDefault(); knAsk(c.id); };
+    renderKnAnswers(c.id);
+  }
+  $('#kn-head').innerHTML = `<div style="min-width:0"><h2>${esc(c.name)}</h2><p class="faint">From the workspace <b>${esc(ws?.name || 'workspace ' + c.workspace_id)}</b> · ${c.files_indexed || 0} of ${c.files || 0} files read${c.indexed_at ? ' · read ' + ago(c.indexed_at) : ''}</p></div>
+    <div class="fs-tools"><button class="btn ghost sm danger" type="button" id="kn-del" aria-label="Delete collection">${ICON('trash')}<span class="hide-sm">Delete</span></button><button class="btn sm${c.state === 'new' ? ' primary' : ''}" type="button" id="kn-index" ${c.state === 'indexing' ? 'disabled' : ''} title="Reads new and changed files; unchanged files are skipped">${ICON('folder')}${c.state === 'new' ? 'Read files' : c.state === 'indexing' ? 'Reading…' : 'Read files again'}</button></div>`;
+  $('#kn-status').innerHTML = knStatusHTML(c);
+  $('#kn-status').hidden = !$('#kn-status').innerHTML;
+  const canAsk = knReadable(c);
+  $('#kn-ask').disabled = !canAsk; $('#kn-q').disabled = !canAsk;
+  $('#kn-q').placeholder = canAsk ? 'For example: What does the guideline say about follow-up visits?' : 'Questions open once Shanidar has read at least one file.';
+  const fl = c.file_list || [];
+  const open = $('#kn-files').open;
+  $('#kn-files summary').innerHTML = `What’s in this collection <span class="faint">· ${fl.filter(f => f.status === 'indexed').length} read${fl.some(f => f.status !== 'indexed') ? `, ${fl.filter(f => f.status !== 'indexed').length} not` : ''}</span>`;
+  $('#kn-file-list').innerHTML = fl.length ? `<ul class="kn-fl">${fl.map(f => { const [cls, word] = KN_FILE[f.status] || ['', f.status];
+      return `<li><button type="button" class="linkish" data-kn-file="${f.file_id}">${esc(f.name)}</button><span class="status ${cls}">${esc(word)}</span>${f.note ? `<span class="faint kn-note">${esc(sentence(f.note))}</span>` : ''}</li>`; }).join('')}</ul>`
+    : `<p class="faint" style="font-size:var(--t-sm)">No files yet. Add files to the workspace in <a href="#files">Files</a>, then read them here.</p>`;
+  $('#kn-files').open = open || (fl.some(f => f.status === 'error'));
+  $('#kn-index').onclick = async ev => { ev.currentTarget.disabled = true; try { await api(`/knowledge/${c.id}/index`, { method: 'POST' }); knSig = ''; renderKnowledge(); } catch (ex) { toast(sentence(ex.message), true); ev.currentTarget.disabled = false; } };
+  $('#kn-del').onclick = async ev => {
+    const b = ev.currentTarget; if (!armed(b, 'Delete collection?')) return;
+    b.disabled = true;
+    try { await api('/knowledge/' + c.id, { method: 'DELETE' }); toast(`Deleted ${c.name}. Your files are still in the workspace.`); delete knAnswers[c.id]; knSel = null; knSig = ''; renderKnowledge(); }
+    catch (ex) { b.disabled = false; toast(sentence(ex.message), true); }
+  };
+}
+function renderKnAnswers(id) {
+  const box = $('#kn-answers'); if (!box) return;
+  const list = knAnswers[id] || [];
+  box.innerHTML = list.map((x, i) => `<article class="kn-sec kn-qa"><p class="kn-question">${esc(x.q)}</p>${x.pending ? '<div class="kn-a"><p class="faint">Looking through your documents…</p><span class="skel" style="width:70%"></span></div>' : x.err ? `<p class="err">${esc(x.err)}</p>` : knAnswerHTML(x.r, `k${id}-${list.length - i}`)}${x.r?.model ? `<p class="kn-meta faint">Answered by ${esc(x.r.model.split('/').slice(1).join('/') || x.r.model)}</p>` : ''}</article>`).join('');
+}
+async function knAsk(id) {
+  const q = $('#kn-q').value.trim(); if (!q) { $('#kn-q').focus(); return; }
+  const model = $('#kn-model').value;
+  const item = { q, pending: true }; (knAnswers[id] ||= []).unshift(item);
+  $('#kn-q').value = ''; $('#kn-ask').disabled = true; renderKnAnswers(id);
+  try { item.r = await api(`/knowledge/${id}/ask`, { method: 'POST', body: JSON.stringify({ question: q, ...(model ? { model } : {}) }) }); }
+  catch (ex) { item.err = /nothing indexed/i.test(ex.message) ? 'Shanidar hasn’t read any of these files yet. Read the files first, then ask again.' : 'The AI couldn’t answer right now: ' + sentence(ex.message); }
+  finally { item.pending = false; if (knSel === id) { renderKnAnswers(id); $('#kn-ask').disabled = !knReadable(knDetail || {}); $('#kn-q').focus(); } refreshMe().catch(() => {}); }
+}
+/* new collection */
+const knDlg = $('#kn-dialog');
+knDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => knDlg.close());
+async function openKnDialog() {
+  $('#kn-err').textContent = ''; $('#kn-name').value = '';
+  try { fsList = await api('/files/workspaces'); } catch {}
+  $('#kn-ws').innerHTML = (fsList || []).map(w => `<option value="${w.id}">${esc(w.name)} (${w.file_count === 1 ? '1 file' : w.file_count + ' files'})</option>`).join('');
+  $('#kn-submit').disabled = !(fsList || []).length;
+  knDlg.showModal(); setTimeout(() => $('#kn-name').focus(), 30);
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-kn-new]')) openKnDialog(); });
+$('#kn-new').onclick = openKnDialog;
+$('#kn-form-new').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = $('#kn-name').value.trim(), workspace_id = +$('#kn-ws').value;
+  if (!name) { $('#kn-err').textContent = 'Give the collection a name, such as “Course notes” or “Clinic guidelines”.'; $('#kn-name').focus(); return; }
+  $('#kn-submit').disabled = true;
+  try {
+    const c = await api('/knowledge', { method: 'POST', body: JSON.stringify({ name, workspace_id }) });
+    knDlg.close();
+    await api(`/knowledge/${c.id}/index`, { method: 'POST' }).catch(ex => toast(sentence(ex.message), true));
+    knSel = c.id; store.set('shanidar_kn_sel', String(c.id)); knSig = ''; knBuiltFor = null;
+    if (location.hash !== '#knowledge') location.hash = 'knowledge'; else renderKnowledge(true);
+    modelsLoaded = 0;
+  } catch (ex) {
+    $('#kn-err').textContent = /409|already|duplicate|exists/i.test(ex.message) && !/20/.test(ex.message) ? 'You already have a collection with that name. Choose another name.' : sentence(ex.message);
+  } finally { $('#kn-submit').disabled = false; }
+});
 
 /* labs */
 const TRAIN_IMAGE = 'shanidar/py-numpy:1';
@@ -2728,6 +2978,7 @@ async function refresh(first) {
     if (view === 'labs' && !dlg.open) await renderLabs(first);
     if (view === 'agents' && !anyDialogOpen()) await renderAgents(first);
     if (view === 'files' && !anyDialogOpen()) await renderFiles(first);
+    if (view === 'knowledge' && !anyDialogOpen()) await renderKnowledge(first);
     if (view === 'plugins' && !anyDialogOpen() && document.activeElement?.id !== 'pl-q') await renderPlugins(first);
     if (view === 'jobs') await renderJobs();
     if (view === 'network' && !anyDialogOpen()) await renderNetwork();
