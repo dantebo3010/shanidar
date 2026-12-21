@@ -12,13 +12,62 @@ expect in a change. Please also read the [Code of Conduct](CODE_OF_CONDUCT.md).
 - **Improve the docs**: if something confused you, it will confuse the next person too.
 - **Report security problems privately**: see [SECURITY.md](SECURITY.md), not a public issue.
 
+## Your first contribution (Windows, step by step)
+
+Never made a pull request before? This is the whole path, about 30 minutes the first time. You need a free
+GitHub account.
+
+1. **Install the tools** (once). Open *PowerShell* and run:
+   ```powershell
+   winget install --id Git.Git -e
+   winget install --id astral-sh.uv -e
+   ```
+   Close PowerShell and open a new one, so it finds the new commands. Check: `git --version` and `uv --version`.
+2. **Pick an issue** labelled [`good first issue`](https://github.com/peshawa65/shanidar/labels/good%20first%20issue)
+   and write a comment like "I'd like to work on this". A maintainer will reply, so two people don't do the same thing.
+3. **Fork** the repository: the *Fork* button at the top right of the GitHub page. You now have your own copy at
+   `github.com/<you>/shanidar`.
+4. **Clone your fork** (download it) and set it up:
+   ```powershell
+   git clone https://github.com/<you>/shanidar.git
+   cd shanidar
+   uv sync
+   ```
+   `uv sync` downloads Python 3.12 and everything Shanidar needs into a `.venv` folder. Nothing is installed
+   system-wide.
+5. **Run the tests** before you change anything, so you know they pass on your PC:
+   ```powershell
+   uv run pytest -q
+   ```
+   It takes about 4 minutes and should end with "passed". Docker, Ollama and a GPU are *not* needed.
+6. **Make a branch** named after your change, and do the work there:
+   ```powershell
+   git switch -c add-unit-converter-plugin
+   ```
+   Change the files, add a test, and run `uv run pytest -q` again until it passes.
+7. **Commit and push** to your fork:
+   ```powershell
+   git add -A
+   git commit -m "Add a unit converter example plugin"
+   git push -u origin add-unit-converter-plugin
+   ```
+   (The first time, Git asks who you are: `git config --global user.name "Your Name"` and
+   `git config --global user.email "you@example.com"`.)
+8. **Open the pull request.** On your fork's GitHub page, click *Compare & pull request*, fill in the template
+   (what you changed, why, how you tested it) and write `Closes #<issue number>`.
+9. **Wait for the checks and the review.** GitHub runs the tests on Windows and Linux automatically (the
+   *tests* check). If they fail, click *Details* to see why, fix it on the same branch and push again; the pull
+   request updates by itself. A maintainer will review and may ask for changes. That's normal.
+
+Stuck? Ask in the issue. Questions are welcome, and they show us where the docs need work.
+
 ## Development setup
 
 ```bash
 git clone https://github.com/peshawa65/shanidar.git shanidar
 cd shanidar
 uv sync                 # creates .venv with Python 3.12 and the dev dependencies
-uv run pytest -q        # the whole suite, about a minute; no Ollama, Docker or network needed
+uv run pytest -q        # the whole suite, about 4 minutes; no Ollama, Docker or network needed
 ```
 
 To run the app itself see the [quick start](README.md#quick-start). Useful details:

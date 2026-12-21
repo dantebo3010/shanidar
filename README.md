@@ -16,6 +16,10 @@ One standard API for any model. Run models on your own PC for free, or on comput
   <a href="docs/plugins.md">Write a plugin</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/peshawa65/shanidar/actions/workflows/tests.yml"><img src="https://github.com/peshawa65/shanidar/actions/workflows/tests.yml/badge.svg?branch=master" alt="tests"></a>
+</p>
+
 > **Status: early prototype.** Everything below runs and is covered by tests, but it has been developed and
 > tested on **one laptop** with a few simulated workers and one Linux worker over a private network.
 > It is not yet hardened for strangers' computers on the open internet. See [What works today](#what-works-today).
