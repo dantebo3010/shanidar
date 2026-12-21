@@ -293,6 +293,7 @@ def test_engine_spawns_the_broker_in_the_sandbox(monkeypatch, tmp_path):
     class FakeTunnel:
         def __init__(self, w, r):
             self.url, self.errors, self.exit_code = "http://127.0.0.1:5555", ["x"], None
+            self.device_lines = ["d"]
 
         def close(self):
             seen["tunnel_closed"] = True
@@ -307,7 +308,7 @@ def test_engine_spawns_the_broker_in_the_sandbox(monkeypatch, tmp_path):
     exe, models = tmp_path / "bin" / "llama-server", tmp_path / "models" / "gemma"
     proc, url = e._spawn([str(exe), "-m", str(models / "m.gguf"), "--host", "127.0.0.1", "--port", "8123"],
                          exe, 8123, [models])
-    assert url == "http://127.0.0.1:5555" and e.errors == ["x"]
+    assert url == "http://127.0.0.1:5555" and e.errors == ["x"] and e.device_lines == ["d"]
     cmd = seen["command"]
     assert cmd[1:4] == ["-I", "-S", str(ossandbox.PKG / "broker.py")]
     assert cmd[4:] == [str(exe), "-m", str(models / "m.gguf")]                 # no --host/--port: the broker sets them
@@ -346,6 +347,7 @@ def _caps(monkeypatch, ok, models=("gemma3:4b",), base=None):
 
 
 def test_caps_os_sandbox_when_the_selftest_passed(monkeypatch):
+    monkeypatch.setattr(store, "pick_backend", lambda: "cuda")
     c = _caps(monkeypatch, True)
     assert c["isolation_ai"] == "os-sandbox"
     assert c["ai_sandbox"] == {"kind": "os-sandbox", "models": ["gemma3:4b"], "gpu": True}
@@ -424,7 +426,11 @@ def real_home(monkeypatch):
     home.mkdir()
     monkeypatch.setattr(store, "HOME", home)
     yield home
-    shutil.rmtree(home, ignore_errors=True)
+    for _ in range(40):         # Windows keeps a stopped llama-server's files locked for a moment
+        shutil.rmtree(home, ignore_errors=True)
+        if not home.exists():
+            break
+        time.sleep(0.25)
 
 
 @pytest.mark.skipif(not LIVE, reason="set SHANIDAR_LIVE_SANDBOX=1 to run the real OS sandbox self-test")
@@ -501,9 +507,8 @@ def test_worker_status_says_plainly_when_strangers_code_can_use_the_gpu():
 def test_live_llama_server_in_the_macos_sandbox(real_home, monkeypatch):
     """The pinned macOS llama-server and a tiny model, inside sandbox-exec: does it answer, and on which device?
     The engine falls back to the CPU by itself if Metal fails, and "backend" is only what it asked for. So when it
-    says metal, llama.cpp's own log must say every layer went to the GPU (log level 4: only here, never for jobs)."""
+    says metal, llama.cpp's own log must name the GPU it uses (log level 4: only here, never for jobs)."""
     import collections
-    import re
     from shanidar.runner import chat
     res = ossandbox.selftest()
     assert res["ok"], res
@@ -518,17 +523,127 @@ def test_live_llama_server_in_the_macos_sandbox(real_home, monkeypatch):
                                                       "options": {"num_predict": 16, "temperature": 0}}, lambda s: None)
         st = e.status()
         lines = list(e.device_lines)
-        offload = [ln for ln in lines if "layers to gpu" in ln.lower()]
+        offload = [ln for ln in lines if "using device" in ln.lower() or "layers to gpu" in ln.lower()]
         report = {"backend": st.get("backend"), "note": st.get("note"), "tokens_per_s": out.get("tokens_per_s"),
                   "offload": offload, "metal_lines": lines[:15], "errors": list(e.errors),
                   "answer": out["message"]["content"].strip()[:60]}
         print("\nMACOS-SANDBOX-REPORT " + json.dumps(report))
         assert report["answer"], report
         if report["backend"] == "metal":
-            m = re.search(r"offloaded (\d+)/(\d+) layers to GPU", " ".join(offload))
-            assert m and m[1] == m[2] != "0", report
+            assert _on_gpu(lines), report
     finally:
         e.stop()
+
+
+def _on_gpu(lines: list[str]) -> bool:
+    """Did llama.cpp put the whole model on a GPU? "offloaded 31/31 layers to GPU" alone proves nothing: it is printed
+    even with no GPU at all (seen 2026-12-22 with the Vulkan driver hidden). It must also name a device."""
+    import re
+    m = re.search(r"offloaded (\d+)/(\d+) layers to GPU", " ".join(lines))
+    return bool(m and m[1] == m[2] != "0" and any("using device" in ln for ln in lines))
+
+
+def test_offloaded_layers_without_a_named_device_is_no_proof():
+    offloaded = "I load_tensors: offloaded 31/31 layers to GPU"
+    assert not _on_gpu([offloaded])
+    assert _on_gpu(["I llama_prepare_model_devices: using device Vulkan0 (AMD Radeon(TM) Graphics)", offloaded])
+    assert not _on_gpu(["using device Vulkan0", "I load_tensors: offloaded 0/31 layers to GPU"])
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "windows", reason="live Vulkan llama-server in an AppContainer")
+def test_live_vulkan_in_the_windows_sandbox(real_home, monkeypatch):
+    """The pinned Vulkan llama-server in the AppContainer, on every GPU it sees outside (AMD, Intel, NVIDIA). On a PC
+    without one (CI) it must answer on the CPU and say so. Downloads about 210 MB."""
+    from shanidar.runner import chat
+    res = ossandbox.selftest()
+    assert res["ok"], res
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: res)
+    monkeypatch.setenv("SHANIDAR_LLAMA_BACKEND", "vulkan")
+    monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "4")
+    store.pull("smollm2:135m")
+
+    def ask():
+        e = os_engine.OsSandboxEngine(idle_s=0)
+        try:
+            url = e.ensure("smollm2:135m")
+            out = chat.stream_chat(url, "smollm2:135m", {
+                "messages": [{"role": "user", "content": "Name one colour."}],
+                "options": {"num_predict": 16, "temperature": 0}}, lambda s: None)
+            st = e.status()
+            report = {"backend": st["backend"], "note": st["note"], "tokens_per_s": out.get("tokens_per_s"),
+                      "device": list(e.device_lines), "answer": out["message"]["content"].strip()[:60]}
+            print("\nVULKAN-SANDBOX-REPORT " + json.dumps(report))
+            assert report["answer"], report
+            return report
+        finally:
+            e.stop()
+    devices = eng.Engine(idle_s=0).gpu_devices("vulkan")
+    assert devices is not None
+    for d in devices:
+        monkeypatch.setenv("LLAMA_ARG_DEVICE", d)
+        r = ask()
+        assert r["backend"] == "vulkan" and _on_gpu(r["device"]) and f"using device {d} " in " ".join(r["device"]), r
+    monkeypatch.delenv("LLAMA_ARG_DEVICE", raising=False)
+    # the GPU driver out of reach: it must say CPU, not claim a GPU
+    monkeypatch.setenv("VK_DRIVER_FILES", str(real_home / "none.json"))
+    monkeypatch.setenv("VK_ICD_FILENAMES", str(real_home / "none.json"))
+    r = ask()
+    assert r["backend"] == "cpu" and "sees no vulkan GPU inside the sandbox" in r["note"], r
+
+
+# ---------- "which GPUs does llama.cpp see in there?" ----------
+def test_parse_devices():
+    out = """load_backend: loaded Vulkan backend
+Available devices:
+  Vulkan0: AMD Radeon(TM) Graphics (8143 MiB, 7735 MiB free)
+  Vulkan1: NVIDIA GeForce RTX 3070 Laptop GPU (8017 MiB, 7249 MiB free)
+"""
+    assert eng.parse_devices(out) == ["Vulkan0", "Vulkan1"]
+    assert eng.parse_devices("Available devices:\n  (none)\n") == []
+    assert eng.parse_devices("Available devices:\n") == []
+    assert eng.parse_devices("") is None and eng.parse_devices("some crash") is None      # can't tell
+
+
+@pytest.mark.parametrize("listing,backend", [
+    ("Available devices:\n  Vulkan0: AMD Radeon\n", "vulkan"),
+    ("Available devices:\n  (none)\n", "cpu"),            # llama.cpp would silently use the CPU: say so
+    ("", "vulkan"),                                         # can't tell: the normal start (and its CPU retry) decides
+])
+def test_engine_never_claims_a_gpu_llama_cpp_cannot_see(monkeypatch, tmp_path, listing, backend):
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: {"ok": True})
+    monkeypatch.setattr(store, "installed", lambda n: {"files": [{"path": "m.gguf", "role": "model"}], "caps": []})
+    monkeypatch.setattr(store, "pick_backend", lambda: "vulkan")
+    monkeypatch.setattr(store, "server_binary", lambda b=None, progress=None: tmp_path / "llama-server")
+    asked = []
+
+    def fake_launch(command, read_only, cwd, writable=None, stderr=None):
+        asked.append(command[1:])
+        return types.SimpleNamespace(stdout=io.BytesIO(listing.encode()), kill=lambda: None)
+    monkeypatch.setattr(ossandbox, "launch", fake_launch)
+    e = os_engine.OsSandboxEngine(idle_s=0)
+    launched = []
+    monkeypatch.setattr(e, "_launch", lambda name, meta, mf, mm, b, on_gpu: launched.append((b, on_gpu)))
+    e._start("gemma3:4b")
+    e._start("gemma3:4b")
+    assert launched == [(backend, backend == "vulkan")] * 2
+    assert asked == [["--list-devices"]]                    # asked inside the sandbox, and only once an hour
+    assert (e.note is None) if backend == "vulkan" else "sees no vulkan GPU inside the sandbox" in e.note
+    assert not eng.gpu_failures()                           # a missing driver isn't held against the model
+
+
+def test_caps_do_not_advertise_a_gpu_the_sandbox_cannot_use(monkeypatch):
+    monkeypatch.setattr(store, "pick_backend", lambda: "vulkan")
+    seen = {}
+    monkeypatch.setattr(os_engine.OsSandboxEngine, "gpu_devices", lambda self, b, download=True:
+                        seen.update(download=download) or seen["devices"])
+    for devices, gpu in ((["Vulkan0"], True), ([], False), (None, True)):
+        seen["devices"] = devices
+        assert _caps(monkeypatch, True, base={"accelerator": "vulkan"})["ai_sandbox"]["gpu"] is gpu
+    assert seen["download"] is False                        # a probe never downloads the engine
+    eng.remember_gpu_failure("gemma3:4b", "vulkan", "boom")
+    assert _caps(monkeypatch, True, base={"accelerator": "vulkan"})["ai_sandbox"]["gpu"] is False
+    two = _caps(monkeypatch, True, models=("gemma3:4b", "qwen3:4b"), base={"accelerator": "vulkan"})
+    assert two["ai_sandbox"]["gpu"] is True                 # one model still works on it
 
 
 def test_nothing_inside_the_sandbox_opens_nul():

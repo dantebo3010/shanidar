@@ -30,7 +30,7 @@ acceptable for AI jobs, where the only program inside is our pinned llama-server
 
 | System | What it uses | Status |
 | --- | --- | --- |
-| **Windows** | An AppContainer (the sandbox Windows uses for its own apps) with **no capabilities** at all: no network, no access to the owner's files, plus a job object that limits the number of processes and stops everything together. Only the model's folder and the llama-server folder are made readable to it (an access-list entry for the sandbox's own identity; no admin rights needed). | Tested on a real PC: the self-test passes and an RTX 3070 answers at full speed from inside it. |
+| **Windows** | An AppContainer (the sandbox Windows uses for its own apps) with **no capabilities** at all: no network, no access to the owner's files, plus a job object that limits the number of processes and stops everything together. Only the model's folder and the llama-server folder are made readable to it (an access-list entry for the sandbox's own identity; no admin rights needed). | Tested on a real PC: the self-test passes, and llama-server is as fast inside as outside, both with CUDA and with **Vulkan** (the build AMD and Intel PCs use). Vulkan ran on that PC's NVIDIA RTX 3070 and on its small **integrated** AMD Radeon. Separate AMD graphics cards and Intel graphics have **not** been tried. |
 | **Linux** | bubblewrap: its own empty network namespace (not even loopback to the host), the system read-only, every home folder (and `/root`, `/tmp`) replaced by an empty one, all capabilities dropped; only the model and llama-server folders and the GPU device files (`/dev/dri`, `/dev/kfd`, NVIDIA's) are put back. | Self-test and relay pass under WSL2; CI runs them on every push. Landlock and seccomp filters: **not yet**. |
 | **macOS** | `sandbox-exec` with a profile that denies all outgoing network (also to the Mac's own services), allows only accepting the worker's connection on localhost, and denies reading the home folder except the model and llama-server folders. | CI runs it on Apple Silicon (macOS 26, a virtual M1): the self-test passes, and llama-server answers from inside the sandbox at the speed Metal reaches outside it on the same kind of machine. Not yet tried on a volunteer's Mac. |
 
@@ -56,6 +56,11 @@ and shows each result.
 worker detects this and says so. We **never** ask a volunteer to switch that protection off: such a PC can still
 take AI jobs from others through the VM sandbox (Docker with gVisor or Kata), or just run its owner's own models.
 (Our CI machines switch it off, because they are thrown away after each run.)
+
+**The graphics card is only claimed when it's really used.** Before starting a model, the worker asks llama.cpp,
+from inside the sandbox, which graphics cards it can see. If there are none (a missing driver, for example), the
+model runs on the processor, the worker says why, and the PC stops telling the group that its sandbox has a
+graphics card.
 
 A volunteer can turn the OS sandbox off: `SHANIDAR_AI_SANDBOX=off`.
 

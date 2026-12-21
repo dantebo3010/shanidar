@@ -7,6 +7,7 @@ from pathlib import Path
 from shanidar.runner import engine as eng
 from shanidar.runner import ossandbox
 from shanidar.runner.ossandbox import relay
+from shanidar.runner.ossandbox.broker import DEVICE_WORDS
 
 
 class _Proc:
@@ -42,6 +43,17 @@ class OsSandboxEngine(eng.Engine):
         super().__init__(*a, **kw)
         self.device_lines: collections.deque[str] = collections.deque(maxlen=20)
 
+    WHERE = "inside the sandbox"
+
+    def _list_devices(self, exe: Path) -> str:
+        proc = ossandbox.launch([str(exe), "--list-devices"], [exe.parent], exe.parent)
+        out: list[bytes] = []
+        t = threading.Thread(target=lambda: out.append(b"".join(iter(proc.stdout.readline, b""))), daemon=True)
+        t.start()
+        t.join(30)
+        (getattr(proc, "close", None) or proc.kill)()
+        return b"".join(out).decode("utf-8", "replace")
+
     def _start(self, name: str) -> None:
         st = ossandbox.status()
         if not st.get("ok"):
@@ -60,7 +72,7 @@ class OsSandboxEngine(eng.Engine):
         proc = ossandbox.launch([str(ossandbox.python_exe()), "-I", "-S", str(ossandbox.PKG / "broker.py"), *llama],
                                 read_only, exe.parent)
         tunnel = relay.Tunnel(proc.stdin, proc.stdout)
-        self.errors = tunnel.errors               # llama-server's error lines arrive through the relay
+        self.errors, self.device_lines = tunnel.errors, tunnel.device_lines   # they arrive through the relay
         return _Proc(proc, tunnel), tunnel.url
 
     def _drain_bytes(self, proc) -> None:
@@ -73,7 +85,7 @@ class OsSandboxEngine(eng.Engine):
                 self.errors.append(line[:300])
             # Metal's device lines and "offloaded N/N layers to GPU" (bounded: last 20). llama-server prints them only
             # at log level 4, which we never use for real jobs: it could put message text in the log.
-            if "metal" in low or "layers to gpu" in low:
+            if "metal" in low or any(w in low for w in DEVICE_WORDS):
                 self.device_lines.append(line[:300])
 
     def stop(self) -> None:

@@ -100,6 +100,15 @@ def gpu_free_mb(backend: str) -> int | None:
     return int(mb * VULKAN_HEADROOM) if mb else None
 
 
+def parse_devices(out: str) -> list[str] | None:
+    """GPU device names from `llama-server --list-devices`; [] = it sees none; None = not that program's output."""
+    _, found, rest = out.partition("Available devices:")
+    if not found:
+        return None
+    lines = [ln.strip() for ln in rest.splitlines()]
+    return [ln.split(":", 1)[0] for ln in lines if ":" in ln and not ln.startswith("(none)")]
+
+
 def _failures_file() -> Path:
     return store.HOME / "runner-gpu-failures.json"
 
@@ -163,6 +172,9 @@ def _free_port() -> int:
 
 
 # ---------- the engine ----------
+DEVICES_TTL_S = 3600
+
+
 class Engine:
     """One llama-server at a time. ensure(model) -> base URL; `use()` marks it busy so it isn't unloaded."""
 
@@ -174,6 +186,7 @@ class Engine:
         self.ctx: int | None = None
         self.last_used, self.busy = 0.0, 0
         self.lock = threading.RLock()
+        self._devices: dict[Path, tuple[float, list[str] | None]] = {}
         self.errors: collections.deque[str] = collections.deque(maxlen=40)  # last stderr lines (never prompts)
         self._watch = threading.Thread(target=self._idle_loop, daemon=True)
         self._watch.start()
@@ -205,6 +218,11 @@ class Engine:
                          f"({failed.get('error', '')[:120]}). Run `shanidar run {name} --retry-gpu` to try again.")
         else:
             self.note = None
+        if gpu_backend and self.gpu_devices(backend) == []:
+            # llama.cpp doesn't fail without a GPU: it quietly uses the CPU, and still logs "offloaded N/N layers to
+            # GPU". So ask it first. Not remembered as a failure: a driver update fixes it.
+            gpu_backend = False
+            self.note = f"{name} runs on the CPU (slower): llama.cpp sees no {backend} GPU {self.WHERE}"
         if not gpu_backend:
             self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
             return
@@ -216,6 +234,30 @@ class Engine:
             self.note = f"{name} failed to start on the {backend} GPU, so it runs on the CPU (slower). Reason: {str(e)[:160]}"
             print(f"[runner] {self.note}")
             self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
+
+    WHERE = "on this PC"
+
+    def gpu_devices(self, backend: str, download: bool = True) -> list[str] | None:
+        """The GPUs llama.cpp itself sees where this engine runs it ([] = none, None = can't tell). Kept for an hour."""
+        if os.environ.get("SHANIDAR_LLAMA_SERVER"):
+            return None                                   # your own build: not asked
+        if not download and not store.server_installed(backend):
+            return None
+        exe = store.server_binary(backend)
+        at, devices = self._devices.get(exe, (-DEVICES_TTL_S, None))
+        if time.monotonic() - at > DEVICES_TTL_S:
+            try:
+                devices = parse_devices(self._list_devices(exe))
+            except Exception:                             # can't tell: the normal start decides
+                devices = None
+            self._devices[exe] = (time.monotonic(), devices)
+        return devices
+
+    def _list_devices(self, exe: Path) -> str:
+        """The OS-sandbox engine overrides this: a GPU visible outside may not be visible inside."""
+        return subprocess.run([str(exe), "--list-devices"], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", cwd=str(exe.parent), timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
 
     def _launch(self, name: str, meta: dict, model_file: Path, mmproj: Path | None, backend: str, on_gpu: bool) -> None:
         own = os.environ.get("SHANIDAR_LLAMA_SERVER")  # your own llama-server build (or a test double)

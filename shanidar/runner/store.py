@@ -174,6 +174,11 @@ def pick_backend(host: str | None = None, driver: str | None = "probe", vendor: 
     return "cpu"
 
 
+def server_installed(backend: str) -> bool:
+    """Is this pinned build already unpacked here? (server_binary would download it.)"""
+    return (HOME / "llama" / f"{catalog.LLAMA_TAG}-{backend}" / ".complete").exists()
+
+
 def server_binary(backend: str | None = None, progress=None) -> Path:
     """The pinned llama-server for this PC, downloaded and unpacked on first use."""
     host = host_key()

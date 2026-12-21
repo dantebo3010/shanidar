@@ -281,11 +281,15 @@ tokens/s of `gemma3:4b` with and without the sandbox if you can get both.
 
 ## 22. AMD on Windows: Vulkan inside the AppContainer sandbox
 **Difficulty:** easy (no code)
-**Why:** On Windows the OS sandbox is an AppContainer. NVIDIA (CUDA) works inside it; AMD through Vulkan has
-never been tried.
-**How:** set up as in #20, then run the same commands as #21.
-**Done when:** you comment with the GPU, driver version, the outputs, and whether the sandboxed engine used the
-GPU (tokens/s close to #20's number) or fell back to the CPU.
+**Why:** On Windows the OS sandbox is an AppContainer. AMD and Intel PCs use Vulkan in it. We have run Vulkan
+inside it on one laptop (Windows 11): on its NVIDIA RTX 3070, at the same speed as outside, and on its small
+integrated AMD Radeon. A separate AMD graphics card (RX series) and Intel graphics have never been tried.
+**How:** set up as in #20, then run the same commands as #21. In PowerShell the last one is
+`$env:SHANIDAR_LIVE_SANDBOX=1; uv run pytest -q -s tests/test_ossandbox.py`. It downloads about 210 MB and prints a
+`VULKAN-SANDBOX-REPORT` line for each graphics card.
+**Done when:** you comment with the GPU, driver version and the outputs, including the `VULKAN-SANDBOX-REPORT`
+lines. `"using device Vulkan0 (your card)"` means the card was used. "offloaded N/N layers to GPU" alone doesn't:
+llama.cpp prints that even without a graphics card.
 
 ## 23. AMD on Linux: Vulkan inside bubblewrap
 **Difficulty:** easy (no code)

@@ -238,6 +238,23 @@ def sandbox_caps(caps: dict) -> None:
     caps["sandbox_engine"] = {"backend": backend, "models": models}
 
 
+def _gpu_in_sandbox(models: list[str]) -> bool:
+    """False once we know the sandboxed engine can't use the GPU: llama.cpp sees none in there, or every model already
+    failed on it. Before the engine is downloaded (at the first job) we can't know, and go by the detected GPU."""
+    try:
+        from shanidar.runner import engine, store
+        from shanidar.runner.ossandbox import engine as os_engine
+        backend = store.pick_backend()
+        if backend not in engine.GPU_BACKENDS or os.environ.get("SHANIDAR_RUNNER_CPU") == "1":
+            return False
+        failed = {m for m, f in engine.gpu_failures().items() if f.get("backend") == backend}
+        if models and set(models) <= failed:
+            return False
+        return os_engine.engine().gpu_devices(backend, download=False) != []
+    except Exception:
+        return True
+
+
 def ai_sandbox_caps(caps: dict) -> None:
     """How this PC can answer OTHER people's AI jobs: "os-sandbox" (Shanidar's pinned llama-server in an OS sandbox
     with the full GPU; only after its self-test proved it closed), "vm" (the Docker VM sandbox), or "none".
@@ -260,7 +277,8 @@ def ai_sandbox_caps(caps: dict) -> None:
     caps["isolation_ai"] = kind
     if kind != "none":
         caps["ai_sandbox"] = {"kind": kind, "models": models,
-                              "gpu": kind == "os-sandbox" and caps.get("accelerator", "none") != "none"}
+                              "gpu": (kind == "os-sandbox" and caps.get("accelerator", "none") != "none"
+                                      and _gpu_in_sandbox(models))}
 
 
 def capabilities(use_gpu: bool = True, job_types: list[str] | None = None, bench: dict | None = None) -> dict:

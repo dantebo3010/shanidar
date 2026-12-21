@@ -4,7 +4,7 @@ llama-server looks like any local server at `tunnel.url`."""
 import socket
 import threading
 
-from shanidar.runner.ossandbox.broker import CLOSE, DATA, EXIT, HEAD, LOG, MAX_FRAME, OPEN
+from shanidar.runner.ossandbox.broker import CLOSE, DATA, DEVICE_WORDS, EXIT, HEAD, LOG, MAX_FRAME, OPEN
 
 CHUNK = 65536
 
@@ -16,6 +16,7 @@ class Tunnel:
         self.conns: dict[int, socket.socket] = {}
         self.next_id = 1
         self.errors: list[str] = []
+        self.device_lines: list[str] = []
         self.exit_code: int | None = None
         self.closed = threading.Event()
         self.srv = socket.socket()
@@ -94,8 +95,10 @@ class Tunnel:
                         pass
                     c.close()
             elif kind == LOG:
-                self.errors.append(payload.decode("utf-8", "replace"))
-                del self.errors[:-40]
+                line = payload.decode("utf-8", "replace")
+                kept = self.device_lines if any(w in line.lower() for w in DEVICE_WORDS) else self.errors
+                kept.append(line)
+                del kept[:-40]
             elif kind == EXIT:
                 try:
                     self.exit_code = int(payload or b"1")

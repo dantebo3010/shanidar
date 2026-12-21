@@ -10,7 +10,7 @@ Frames (both directions): 4-byte connection id, 1-byte kind, 4-byte length, then
   OPEN  (1)  worker -> broker: open a connection to llama-server
   DATA  (2)  bytes for that connection
   CLOSE (3)  that connection is finished
-  LOG   (4)  broker -> worker: one error line from llama-server's stderr (never message content)
+  LOG   (4)  broker -> worker: one error or GPU device line from llama-server's stderr (never message content)
   EXIT  (5)  broker -> worker: llama-server stopped; payload = its exit code
 """
 import os
@@ -23,6 +23,8 @@ import threading
 OPEN, DATA, CLOSE, LOG, EXIT = 1, 2, 3, 4, 5
 HEAD = struct.Struct(">IBI")
 MAX_FRAME = 1 << 20
+# llama.cpp's own words for which GPU it uses. Printed only at log level 4, which only our live tests set.
+DEVICE_WORDS = ("using device", "layers to gpu")
 
 out_lock = threading.Lock()
 out = sys.stdout.buffer
@@ -90,7 +92,7 @@ def main():
     def errors():
         for raw in proc.stderr:
             line = raw.decode("utf-8", "replace").rstrip()
-            if any(w in line.lower() for w in ("error", "failed", "out of memory", "unable")):
+            if any(w in line.lower() for w in ("error", "failed", "out of memory", "unable") + DEVICE_WORDS):
                 send(0, LOG, line[:300].encode())
         send(0, EXIT, str(proc.wait()).encode())
 
@@ -108,7 +110,7 @@ def main():
             break
         if kind == OPEN:
             try:
-                s = socket.create_connection(("127.0.0.1", port), timeout=5)
+                s = socket.create_connection(("127.0.0.1", port), timeout=1)   # loopback: at once, or not up yet
                 s.settimeout(None)
                 conns[cid] = s
                 threading.Thread(target=pump, args=(cid, s), daemon=True).start()
