@@ -253,3 +253,62 @@ gemma3:4b on Vulkan:         tokens/s =       context =
 Did it fall back to CPU?:    (the "note:" line, if any)
 ```
 If it falls back to the CPU, that's a useful result too: paste the note, it says why.
+
+---
+
+# Help wanted: Mac and AMD owners
+
+The maintainers test on NVIDIA only. These tasks need someone with the hardware. Reporting what you find is
+the contribution, including "it didn't work". Label: `help wanted`, `hardware`.
+
+## 21. Mac: does the Apple GPU work inside the OS sandbox?
+**Difficulty:** easy (no code)
+**Why:** On volunteers' PCs, AI jobs run in the OS's own sandbox (on macOS, `sandbox-exec`) so they can use the
+full GPU. GitHub's Mac runners prove Metal works *outside* the sandbox, but not inside it, and Apple doesn't say
+whether Metal is allowed under a custom sandbox profile.
+**How:** set up as in #19, then:
+```bash
+uv run shanidar sandbox check         # the self-test: internet, loopback, your files, the model
+uv run shanidar worker status         # says whether the OS sandbox is on, and why not if it's off
+SHANIDAR_LIVE_SANDBOX=1 uv run pytest -q tests/test_ossandbox.py
+```
+**Done when:** you comment with your Mac model, macOS version, the output of the three commands, and the
+tokens/s of `gemma3:4b` with and without the sandbox if you can get both.
+
+## 22. AMD on Windows: Vulkan inside the AppContainer sandbox
+**Difficulty:** easy (no code)
+**Why:** On Windows the OS sandbox is an AppContainer. NVIDIA (CUDA) works inside it; AMD through Vulkan has
+never been tried.
+**How:** set up as in #20, then run the same three commands as #21.
+**Done when:** you comment with the GPU, driver version, the outputs, and whether the sandboxed engine used the
+GPU (tokens/s close to #20's number) or fell back to the CPU.
+
+## 23. AMD on Linux: Vulkan inside bubblewrap
+**Difficulty:** easy (no code)
+**Why:** On Linux the OS sandbox is bubblewrap. It needs the GPU's device files inside the sandbox
+(`/dev/dri`). Ubuntu 24.04 and later block the unprivileged user namespaces it needs, so
+`shanidar worker status` should explain that. Please don't switch the protection off on your own PC to make
+it work; tell us what it says.
+**How:** `sudo apt install bubblewrap` (or your distro's package), set up as in #20, then the three commands
+from #21.
+**Done when:** you comment with the distro and version, GPU, the outputs, and the tokens/s inside the sandbox.
+
+## 24. Research: training on AMD GPUs in a safe sandbox
+**Difficulty:** medium (research, some testing)
+**Why:** Training code from other people runs in Docker. On NVIDIA it can use the GPU today. AMD needs ROCm
+(`/dev/kfd`), and none of the stronger sandboxes we looked at (gVisor) support it. See
+[gpu-sandbox-research.md](gpu-sandbox-research.md).
+**How:** on a Linux PC with a ROCm-supported Radeon, try ROCm inside Docker with our limits (no network,
+read-only image), measure a small PyTorch training run, and list which device files and permissions it needs.
+**Done when:** a short write-up in the issue: what worked, the speed, what the container could reach, and
+links to the sources you used.
+
+## 25. Research: training on a Mac's GPU from a VM
+**Difficulty:** medium (research, some testing)
+**Why:** Docker on a Mac runs in a VM with no Metal. Two routes exist: Venus through krunkit/libkrun (Vulkan in
+the VM, about 75–80% of native in reports) and API remoting (near native, but not safe for several users at
+once). We don't know which is usable for volunteers.
+**How:** on an Apple Silicon Mac, try a small PyTorch or llama.cpp job in a krunkit/Podman VM with Vulkan, and
+compare its speed with the same job outside the VM.
+**Done when:** a write-up in the issue with the setup steps, both speeds, and anything the VM could reach on
+the Mac that it shouldn't.
