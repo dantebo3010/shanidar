@@ -274,8 +274,24 @@ def test_archive_is_readable_by_its_owner_only(tmp_path):
     if os.name != "nt":
         assert stat.S_IMODE(r["path"].stat().st_mode) == 0o600
     else:
-        acl = subprocess.run(["icacls", str(r["path"])], capture_output=True, text=True).stdout
-        assert acl.count(":(") == 1 and os.environ["USERNAME"].lower() in acl.lower()  # one entry: this user
+        sid = backup.current_user_sid()
+        assert sid and backup.dacl_sddl(r["path"]) == f"D:P(A;;FA;;;{sid})"     # exactly: this user, protected
+        acl = subprocess.run(["icacls", str(r["path"])], capture_output=True, text=True).stdout.lower()
+        for broad in ("everyone", "\\users:", "authenticated users", "owner rights", "administrators"):
+            assert broad not in acl, f"the backup is readable by {broad}: {acl}"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access lists")
+def test_extra_explicit_entries_are_removed_too(tmp_path):
+    """As on Windows Server (e.g. GitHub's runners): a new file can carry explicit entries, which removing
+    inheritance doesn't touch. The backup's access list must still end up as exactly one entry."""
+    f = tmp_path / "secret.zip"
+    f.write_bytes(b"x")
+    assert backup.set_dacl(f, "D:P(A;;FR;;;BU)(A;;FA;;;OW)(A;;FA;;;BA)(A;;FA;;;SY)")   # Users, OWNER RIGHTS, admins
+    assert "(A;;FR;;;BU)" in backup.dacl_sddl(f)
+    sid = backup.current_user_sid()
+    assert backup.set_dacl(f, f"D:P(A;;FA;;;{sid})") and backup.dacl_sddl(f) == f"D:P(A;;FA;;;{sid})"
+    assert f.read_bytes() == b"x"                                                    # and we can still read it
 
 
 def test_unsafe_targets_are_refused(tmp_path):

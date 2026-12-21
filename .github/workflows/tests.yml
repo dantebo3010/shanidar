@@ -46,7 +46,7 @@ jobs:
   # sha256-checked, answering one question on the CPU (hosted Macs may not expose the GPU; it's tried, not required).
   runner-macos:
     name: model runner (macOS, Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest   # Apple Silicon (arm64); the macos-14 image has been retired
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

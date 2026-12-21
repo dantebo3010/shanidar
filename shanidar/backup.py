@@ -90,14 +90,73 @@ def _private_new_file(path: Path) -> bool:
     os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     if os.name != "nt":
         return (path.stat().st_mode & 0o077) == 0
-    who = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".strip("\\")
-    for args in (["/grant:r", f"{who}:F"], ["/inheritance:r"]):  # grant first, so we can't lock ourselves out
-        try:
-            if subprocess.run(["icacls", str(path), *args], capture_output=True, timeout=30).returncode:
-                return False
-        except (OSError, subprocess.SubprocessError):
-            return False
-    return True
+    sid = current_user_sid()
+    if not sid:
+        return False
+    # Exactly ONE entry: full control for this user, and protected (P) so nothing is inherited. Set directly, so
+    # what Windows adds on its own (OWNER RIGHTS, Administrators on servers, ...) can't stay behind.
+    return set_dacl(path, f"D:P(A;;FA;;;{sid})") and dacl_sddl(path) == f"D:P(A;;FA;;;{sid})"
+
+
+def current_user_sid() -> str | None:
+    """The SID of the user this process runs as (Windows)."""
+    import ctypes
+    from ctypes import wintypes
+    k32, adv = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    adv.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                        ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    token = wintypes.HANDLE()
+    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):   # TOKEN_QUERY
+        return None
+    try:
+        size = wintypes.DWORD()
+        adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))                    # TokenUser
+        buf = ctypes.create_string_buffer(size.value)
+        if not adv.GetTokenInformation(token, 1, buf, size, ctypes.byref(size)):
+            return None
+        psid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        text = ctypes.c_wchar_p()
+        if not adv.ConvertSidToStringSidW(ctypes.c_void_p(psid), ctypes.byref(text)):
+            return None
+        return text.value
+    finally:
+        k32.CloseHandle(token)
+
+
+def set_dacl(path: Path, sddl: str) -> bool:
+    import ctypes
+    from ctypes import wintypes
+    adv = ctypes.WinDLL("advapi32")
+    sd = ctypes.c_void_p()
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(ctypes.c_wchar_p(sddl), 1, ctypes.byref(sd), None):
+        return False
+    try:
+        DACL, PROTECTED_DACL = 0x00000004, 0x80000000
+        return bool(adv.SetFileSecurityW(ctypes.c_wchar_p(str(path)), wintypes.DWORD(DACL | PROTECTED_DACL), sd))
+    finally:
+        k32 = ctypes.WinDLL("kernel32")
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        k32.LocalFree(sd)
+
+
+def dacl_sddl(path: Path) -> str | None:
+    """The file's access list as SDDL (Windows), e.g. "D:P(A;;FA;;;S-1-5-21-...)". Used to check, not to trust."""
+    import ctypes
+    from ctypes import wintypes
+    adv = ctypes.WinDLL("advapi32")
+    DACL = 0x00000004
+    size = wintypes.DWORD()
+    adv.GetFileSecurityW(ctypes.c_wchar_p(str(path)), DACL, None, 0, ctypes.byref(size))
+    buf = ctypes.create_string_buffer(size.value)
+    if not adv.GetFileSecurityW(ctypes.c_wchar_p(str(path)), DACL, buf, size, ctypes.byref(size)):
+        return None
+    text = ctypes.c_wchar_p()
+    if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(buf, 1, DACL, ctypes.byref(text), None):
+        return None
+    return text.value
 
 
 def _instance(data: Path) -> str:
