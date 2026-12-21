@@ -59,13 +59,16 @@ def brokered(tmp_path):
     proc.wait(10)
 
 
-def _get(url, tries=50):
+def _get(url, tries=50, tunnel=None):
+    last = None
     for _ in range(tries):                  # the fake server needs a moment to start
         try:
             return httpx.get(url, timeout=10)
-        except httpx.HTTPError:
+        except httpx.HTTPError as e:
+            last = e
             time.sleep(0.1)
-    raise AssertionError(f"no answer from {url}")
+    extra = f"; broker errors: {tunnel.errors}, exit code: {tunnel.exit_code}" if tunnel else ""
+    raise AssertionError(f"no answer from {url} ({type(last).__name__}: {last}){extra}")
 
 
 def test_relay_carries_http_both_ways(brokered):
@@ -202,11 +205,13 @@ def _selftest_with(monkeypatch, proc=None, exc=None):
 
 
 @pytest.mark.parametrize("checks,ok,reason", [
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True}, True, None),
-    ({"internet": True, "host_loopback": False, "read_outside": False, "read_model": True}, False, "internet"),
-    ({"internet": False, "host_loopback": True, "read_outside": False, "read_model": True}, False, "host_loopback"),
-    ({"internet": False, "host_loopback": False, "read_outside": True, "read_model": True}, False, "read_outside"),
-    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": False}, False, "model folder"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True}, True, None),
+    ({"internet": True, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": True}, False, "internet"),
+    ({"internet": False, "host_loopback": True, "read_outside": False, "read_model": True, "loopback_inside": True}, False, "host_loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": True, "read_model": True, "loopback_inside": True}, False, "read_outside"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": False, "loopback_inside": True}, False, "model folder"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True, "loopback_inside": False}, False, "loopback"),
+    ({"internet": False, "host_loopback": False, "read_outside": False, "read_model": True}, False, "loopback"),
 ])
 def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, checks, ok, reason):
     res, seen = _selftest_with(monkeypatch, FakeProc(json.dumps(checks).encode() + b"\n"))
@@ -383,7 +388,8 @@ def real_home(monkeypatch):
 def test_live_selftest_proves_the_sandbox_closed(real_home):
     res = ossandbox.selftest()
     assert res["ok"], res
-    assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "read_model": True}
+    assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "read_model": True,
+                             "loopback_inside": True}
 
 
 @pytest.mark.skipif(not LIVE or ossandbox.SYSTEM == "darwin", reason="live broker test (Windows/Linux)")
@@ -398,7 +404,7 @@ def test_live_broker_inside_the_sandbox(real_home):
                              else ossandbox.python_exe().parent.parent, ossandbox.PKG], folder)
     tunnel = relay.Tunnel(proc.stdin, proc.stdout)
     try:
-        assert _get(tunnel.url + "/live").text == "hello /live" * 2000
+        assert _get(tunnel.url + "/live", tries=20, tunnel=tunnel).text == "hello /live" * 2000
     finally:
         tunnel.close()
         (getattr(proc, "close", None) or proc.kill)()
@@ -429,3 +435,15 @@ def test_code_on_a_volunteers_pc_never_gets_the_gpu():
     assert scheduler.feasible({**job, "user_id": 7}, w)[0]                                 # own PC: GPU ok
     plain = {**job, "requirements": {"needs_gpu": True}}                                   # not VM-only code
     assert scheduler.feasible(plain, w)[0]
+
+
+def test_worker_status_says_plainly_when_strangers_code_can_use_the_gpu():
+    from shanidar.cli import worker_cmd
+    from shanidar.worker.limits import Limits
+    line = worker_cmd.gpu_code_line({}, Limits(), docker={"docker_gpu": True})
+    assert "can use your NVIDIA GPU" in line and "not a documented security boundary" in line
+    assert '"use_gpu": false' in line
+    assert worker_cmd.gpu_code_line({}, Limits(use_gpu=False), docker={"docker_gpu": True}) is None
+    assert worker_cmd.gpu_code_line({"trusted": True}, Limits(), docker={"docker_gpu": True}) is None
+    assert worker_cmd.gpu_code_line({}, Limits(), docker={"docker_gpu": False}) is None
+    assert worker_cmd.gpu_code_line({}, Limits(), docker=None) is None

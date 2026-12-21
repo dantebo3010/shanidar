@@ -103,7 +103,8 @@ def main():
                 s.settimeout(None)
                 conns[cid] = s
                 threading.Thread(target=pump, args=(cid, s), daemon=True).start()
-            except OSError:
+            except OSError as e:
+                send(0, LOG, f"error: can't reach llama-server inside the sandbox: {e}"[:300].encode())
                 send(cid, CLOSE)
         elif kind == DATA and cid in conns:
             try:

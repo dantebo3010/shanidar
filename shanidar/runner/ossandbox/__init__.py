@@ -150,7 +150,8 @@ def _readline(proc, timeout: float) -> bytes:
 
 def selftest(model_file: Path | None = None) -> dict:
     """Run selftest.py inside the sandbox. ok only if: no internet, no way to a port this worker listens on,
-    no reading a canary file outside the allowed folders, and the allowed file readable."""
+    no reading a canary file outside the allowed folders, the allowed file readable, and loopback working inside
+    the sandbox (the broker reaches llama-server that way)."""
     allowed_dir = store.HOME / "sandbox-check"
     allowed_dir.mkdir(parents=True, exist_ok=True)
     allowed = allowed_dir / "allowed.txt"
@@ -182,6 +183,9 @@ def selftest(model_file: Path | None = None) -> dict:
                 result["reason"] = "the sandbox is NOT closed: " + ", ".join(bad)
             elif not checks.get("read_model"):
                 result["reason"] = "the sandbox can't read the model folder"
+            elif not checks.get("loopback_inside"):
+                result["reason"] = ("programs inside the sandbox can't talk to each other over loopback on this PC, "
+                                    "so the relay can't reach llama-server")
             else:
                 result["ok"] = True
     except (SandboxUnavailable, OSError, ValueError, subprocess.SubprocessError) as e:
