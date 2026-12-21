@@ -1,7 +1,10 @@
 """Runs INSIDE the OS sandbox (standard library only, `python -I -S selftest.py ...`) to prove it is closed before
 anyone's AI job uses it. Prints one JSON line. The worker trusts the sandbox only if every check comes out as expected.
 
-    python -I -S selftest.py <canary file it must NOT read> <file it MUST read> <host port it must NOT reach>
+    python -I -S selftest.py <canary file it must NOT read> <file it MUST read> <host port it must NOT reach> [inbound]
+
+With "inbound" (macOS, where the worker connects straight to llama-server): it also listens on a loopback port, puts
+"listen_port" in the JSON line, waits up to 10 s for the worker to connect, and prints a second line {"inbound": ...}.
 """
 import json
 import socket
@@ -44,10 +47,31 @@ def can_read(path):
 
 
 canary, allowed, host_port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+inbound = len(sys.argv) > 4 and sys.argv[4] == "inbound"
+srv = None
+if inbound:
+    try:
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        srv.settimeout(10)
+    except OSError:
+        srv = None
 print(json.dumps({
+    **({"listen_port": srv.getsockname()[1] if srv else 0} if inbound else {}),
     "internet": can_connect("1.1.1.1", 443) or can_connect("8.8.8.8", 53),
     "host_loopback": can_connect("127.0.0.1", host_port),   # a port the WORKER listens on, outside the sandbox
     "read_outside": can_read(canary),                       # e.g. a file next to the worker's own settings
     "read_model": can_read(allowed),                        # must work, or the sandbox is useless
-    "loopback_inside": loopback_inside(),                   # must work: the broker reaches llama-server this way
+    # Windows/Linux: the broker reaches llama-server over loopback INSIDE the sandbox, so that must work
+    **({} if inbound else {"loopback_inside": loopback_inside()}),
 }), flush=True)
+if inbound:
+    got = False
+    if srv is not None:
+        try:
+            srv.accept()[0].close()
+            got = True
+        except OSError:
+            pass
+    print(json.dumps({"inbound": got}), flush=True)

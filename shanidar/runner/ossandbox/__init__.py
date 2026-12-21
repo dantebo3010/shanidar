@@ -148,6 +148,23 @@ def _readline(proc, timeout: float) -> bytes:
     return out[0] if out else b""
 
 
+def _check_inbound(proc, line: bytes) -> bytes:
+    """macOS: connect to the port the sandboxed self-test listens on, then merge its second line into the first."""
+    try:
+        first = json.loads(line)
+        if first.get("listen_port"):
+            try:
+                socket.create_connection(("127.0.0.1", first["listen_port"]), timeout=5).close()
+            except OSError:
+                pass
+        second = _readline(proc, 15)
+        first.update(json.loads(second) if second.strip() else {"inbound": False})
+        first.pop("listen_port", None)
+        return json.dumps(first).encode()
+    except ValueError:
+        return line
+
+
 def selftest(model_file: Path | None = None) -> dict:
     """Run selftest.py inside the sandbox. ok only if: no internet, no way to a port this worker listens on,
     no reading a canary file outside the allowed folders, the allowed file readable, and loopback working inside
@@ -163,10 +180,14 @@ def selftest(model_file: Path | None = None) -> dict:
     host.listen(1)
     result = {"ok": False, "system": SYSTEM, "at": time.time()}
     try:
+        inbound = SYSTEM == "darwin"     # macOS: the worker connects straight to llama-server, no broker
         proc = launch([str(python_exe()), "-I", "-S", str(PKG / "selftest.py"), str(canary), str(allowed),
-                       str(host.getsockname()[1])], [python_exe().parent.parent if SYSTEM != "windows"
-                                                      else python_exe().parent, PKG, allowed_dir], PKG)
+                       str(host.getsockname()[1]), *(["inbound"] if inbound else [])],
+                      [python_exe().parent.parent if SYSTEM != "windows" else python_exe().parent, PKG, allowed_dir],
+                      PKG)
         line = _readline(proc, SELFTEST_TIMEOUT_S)          # fail closed if the sandbox never answers
+        if inbound and line.strip():
+            line = _check_inbound(proc, line)
         try:
             proc.wait(10)
         except subprocess.TimeoutExpired:
@@ -183,7 +204,10 @@ def selftest(model_file: Path | None = None) -> dict:
                 result["reason"] = "the sandbox is NOT closed: " + ", ".join(bad)
             elif not checks.get("read_model"):
                 result["reason"] = "the sandbox can't read the model folder"
-            elif not checks.get("loopback_inside"):
+            elif inbound and not checks.get("inbound"):
+                result["reason"] = ("the worker can't connect to a program listening inside the sandbox on this Mac, "
+                                    "so it couldn't reach llama-server")
+            elif not inbound and not checks.get("loopback_inside"):
                 result["reason"] = ("programs inside the sandbox can't talk to each other over loopback on this PC, "
                                     "so the relay can't reach llama-server")
             else:

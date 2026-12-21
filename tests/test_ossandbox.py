@@ -91,7 +91,12 @@ def test_relay_forwards_only_error_lines_and_the_exit_code(brokered):
     while tunnel.exit_code is None and time.time() < deadline:
         time.sleep(0.05)
     assert tunnel.exit_code == 3
-    assert tunnel.errors == ["error: this line must reach the worker"]     # "loading model" is not forwarded
+    # error lines are forwarded, other output ("loading model") is not; while the fake server was still starting
+    # the broker may also have reported "can't reach llama-server", which is fine
+    assert "error: this line must reach the worker" in tunnel.errors
+    assert not any("loading model" in e for e in tunnel.errors)
+    assert all(e == "error: this line must reach the worker" or "can't reach llama-server" in e
+               for e in tunnel.errors)
 
 
 def test_broker_stops_llama_server_when_the_worker_goes_away(brokered):
@@ -173,15 +178,16 @@ def test_macos_profile_denies_network_and_the_home_folder():
 
 # ---------- the fail-closed self-test ----------
 class FakeProc:
-    def __init__(self, line: bytes = b"", block=False):
+    def __init__(self, line: bytes = b"", block=False, more: list[bytes] | None = None):
         self.stdout = types.SimpleNamespace(readline=self._readline)
-        self.line, self.block, self.killed = line, block, False
+        self.lines = [line, *(more or [])]
+        self.block, self.killed = block, False
         self.ev = threading.Event()
 
     def _readline(self):
         if self.block:
             self.ev.wait(30)
-        return self.line
+        return self.lines.pop(0) if len(self.lines) > 1 else self.lines[0]
 
     def wait(self, timeout=None):
         return 0
@@ -221,6 +227,19 @@ def test_selftest_trusts_the_sandbox_only_if_every_check_passes(monkeypatch, che
     assert seen["canary_exists"]                                     # the canary was there during the test
     assert not (store.HOME / "sandbox-canary.txt").exists()          # and removed afterwards
     assert json.loads((store.HOME / "ai-sandbox.json").read_text())["ok"] is ok
+
+
+@pytest.mark.parametrize("inbound,ok", [(True, True), (False, False)])
+def test_selftest_on_macos_needs_the_worker_to_reach_inside(monkeypatch, inbound, ok):
+    """macOS has no broker: the worker connects straight to llama-server, so THAT is what must work there."""
+    monkeypatch.setattr(ossandbox, "SYSTEM", "darwin")
+    first = {"listen_port": 0, "internet": False, "host_loopback": False, "read_outside": False, "read_model": True}
+    proc = FakeProc(json.dumps(first).encode() + b"\n", more=[json.dumps({"inbound": inbound}).encode() + b"\n"])
+    res, seen = _selftest_with(monkeypatch, proc)
+    assert seen["command"][-1] == "inbound"
+    assert res["ok"] is ok and res["checks"]["inbound"] is inbound and "listen_port" not in res["checks"]
+    if not ok:
+        assert "can't connect to a program listening inside the sandbox" in res["reason"]
 
 
 def test_selftest_fails_closed(monkeypatch):
@@ -388,8 +407,9 @@ def real_home(monkeypatch):
 def test_live_selftest_proves_the_sandbox_closed(real_home):
     res = ossandbox.selftest()
     assert res["ok"], res
+    inside = {"inbound": True} if ossandbox.SYSTEM == "darwin" else {"loopback_inside": True}
     assert res["checks"] == {"internet": False, "host_loopback": False, "read_outside": False, "read_model": True,
-                             "loopback_inside": True}
+                             **inside}
 
 
 @pytest.mark.skipif(not LIVE or ossandbox.SYSTEM == "darwin", reason="live broker test (Windows/Linux)")
@@ -404,7 +424,11 @@ def test_live_broker_inside_the_sandbox(real_home):
                              else ossandbox.python_exe().parent.parent, ossandbox.PKG], folder)
     tunnel = relay.Tunnel(proc.stdin, proc.stdout)
     try:
-        assert _get(tunnel.url + "/live", tries=20, tunnel=tunnel).text == "hello /live" * 2000
+        try:
+            r = _get(tunnel.url + "/live", tries=20, tunnel=tunnel)
+        except AssertionError as e:
+            raise AssertionError(f"{e}; sandboxed process exit code: {proc.poll()}") from None
+        assert r.text == "hello /live" * 2000
     finally:
         tunnel.close()
         (getattr(proc, "close", None) or proc.kill)()

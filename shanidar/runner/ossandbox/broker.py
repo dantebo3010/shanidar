@@ -120,4 +120,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as e:      # tell the worker why, instead of just closing the pipe (no message content here)
+        import traceback
+        for ln in traceback.format_exception(e)[-6:]:
+            for part in ln.rstrip().splitlines():
+                send(0, LOG, ("error: broker: " + part)[:300].encode())
+        send(0, EXIT, b"97")
+        raise
