@@ -500,23 +500,33 @@ def test_worker_status_says_plainly_when_strangers_code_can_use_the_gpu():
 @pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "darwin", reason="live llama-server in sandbox-exec (macOS)")
 def test_live_llama_server_in_the_macos_sandbox(real_home, monkeypatch):
     """The pinned macOS llama-server and a tiny model, inside sandbox-exec: does it answer, and on which device?
-    The engine falls back to the CPU by itself if Metal fails, so the backend and Metal's own lines are REPORTED."""
+    The engine falls back to the CPU by itself if Metal fails, and "backend" is only what it asked for. So when it
+    says metal, llama.cpp's own log must say every layer went to the GPU (log level 4: only here, never for jobs)."""
+    import collections
+    import re
     from shanidar.runner import chat
     res = ossandbox.selftest()
     assert res["ok"], res
     monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: res)
     store.pull("smollm2:135m")
+    monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "4")
     e = os_engine.OsSandboxEngine(idle_s=0)
+    e.device_lines = collections.deque(maxlen=2000)       # level 4 is chatty: keep the early device lines too
     try:
         url = e.ensure("smollm2:135m")
         out = chat.stream_chat(url, "smollm2:135m", {"messages": [{"role": "user", "content": "Name one colour."}],
                                                       "options": {"num_predict": 16, "temperature": 0}}, lambda s: None)
         st = e.status()
+        lines = list(e.device_lines)
+        offload = [ln for ln in lines if "layers to gpu" in ln.lower()]
         report = {"backend": st.get("backend"), "note": st.get("note"), "tokens_per_s": out.get("tokens_per_s"),
-                  "metal_lines": list(e.device_lines), "errors": list(e.errors),
+                  "offload": offload, "metal_lines": lines[:15], "errors": list(e.errors),
                   "answer": out["message"]["content"].strip()[:60]}
         print("\nMACOS-SANDBOX-REPORT " + json.dumps(report))
         assert report["answer"], report
+        if report["backend"] == "metal":
+            m = re.search(r"offloaded (\d+)/(\d+) layers to GPU", " ".join(offload))
+            assert m and m[1] == m[2] != "0", report
     finally:
         e.stop()
 

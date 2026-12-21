@@ -71,7 +71,9 @@ class OsSandboxEngine(eng.Engine):
             low = line.lower()
             if any(w in low for w in ("error", "failed", "out of memory", "unable")):
                 self.errors.append(line[:300])
-            if "metal" in low:                    # llama.cpp's Metal backend/device lines (bounded: last 20)
+            # Metal's device lines and "offloaded N/N layers to GPU" (bounded: last 20). llama-server prints them only
+            # at log level 4, which we never use for real jobs: it could put message text in the log.
+            if "metal" in low or "layers to gpu" in low:
                 self.device_lines.append(line[:300])
 
     def stop(self) -> None:
