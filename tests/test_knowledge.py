@@ -1,0 +1,306 @@
+"""Knowledge: answers from your own documents, with citations, honest "not found", private routing."""
+import asyncio
+import hashlib
+import json
+import math
+import re
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+from shanidar.coordinator import agents, files, knowledge
+from shanidar.coordinator.app import create_app
+
+STOP = {"the", "a", "an", "is", "are", "of", "on", "in", "to", "and", "what", "when", "which", "how", "do", "does",
+        "i", "we", "our", "it", "be", "for", "at", "by", "with", "search_query:", "search_document:"}
+
+
+def bow(text: str, dims: int = 256) -> list[float]:
+    """A deterministic stand-in for an embedding model: hashed bag of words (shared words -> similar vectors)."""
+    v = [0.0] * dims
+    for w in re.findall(r"[a-z0-9_:]+", text.lower()):
+        if w not in STOP:
+            v[int(hashlib.md5(w.encode()).hexdigest(), 16) % dims] += 1.0
+    return v
+
+
+def pdf(pages: list[str]) -> bytes:
+    """A small, valid PDF with real text on each page (Helvetica), so pypdf can read it back."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for text in pages:
+        stream = "BT /F1 11 Tf 50 750 Td " + " ".join(
+            f"({line}) Tj 0 -14 Td" for line in text.replace("(", "").replace(")", "").splitlines()) + " ET"
+        objs.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "
+                    f"/Contents {len(objs)} 0 R >>")
+        kids.append(len(objs))
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>"
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+NOTES = """# Clinic meeting, 3 December
+
+## Opening hours
+The clinic is closed on Fridays. On Saturdays it opens at 9 and closes at 1.
+
+## Vaccines
+The flu vaccine arrives on 12 December. Nurse Shilan keeps the cold-chain log.
+"""
+CSV = "medicine,stock,reorder_at\nparacetamol,120,50\namoxicillin,8,20\nsalbutamol,30,10\n"
+PDF_PAGES = ["Hand hygiene policy\nWash hands for twenty seconds.", "Sterilisation\nAutoclave cycles run at 134 degrees."]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(knowledge, "MIN_SCORE", 0.3)   # the threshold belongs to the embedder; this is the fake one's
+    app = create_app(tmp_path, sweep=False)
+    with TestClient(app) as c:
+        admin = {"Authorization": f"Bearer {(tmp_path / 'admin.key').read_text()}"}
+        calls = {"embed": [], "model": []}
+
+        async def fake_embed(texts, kind):
+            calls["embed"].append((kind, list(texts)))
+            return [bow(t) for t in texts]
+
+        async def fake_model(model, messages, tools, stop):
+            calls["model"].append(messages)
+            prompt = messages[-1]["content"]
+            q = prompt.rsplit("Question:", 1)[-1].lower()
+            m = re.search(r"\[(\d+)\] \([^)]*\)\n([^\[]*)", prompt)
+            if "autoclave" in q or "sterilis" in q:
+                n = re.search(r"\[(\d+)\] \(policies\.pdf, page 2\)", prompt).group(1)
+                ans = f"Autoclave cycles run at 134 degrees [{n}]."
+            elif "parking" in q:
+                ans = "This isn't in your documents."
+            else:
+                ans = f"{m.group(2).strip().splitlines()[-1]} [{m.group(1)}]"
+            return {"choices": [{"message": {"role": "assistant", "content": ans}}], "shanidar": {"model": model}}, None
+
+        app.state.knowledge_embed = fake_embed
+        app.state.agent_model = fake_model
+        yield c, app, admin, calls
+
+
+def user_of(app, name="admin"):
+    return dict(app.state.db.conn.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone())
+
+
+def add_files(app, user, ws, items):
+    conn, root = app.state.db.conn, app.state.storage.root
+    for name, data in items.items():
+        if isinstance(data, str):
+            files.save_text(conn, root, user, ws, name, data, conflict="replace")
+        else:
+            tmp = files._tmp(root, user["id"])
+            tmp.write_bytes(data)
+            files.store(conn, root, user, ws, name, tmp, len(data), hashlib.sha256(data).hexdigest(), "replace")
+
+
+def make_collection(c, app, admin):
+    u = user_of(app)
+    files._ready(app.state)
+    ws = files.workspaces(app.state.db.conn, u)[0]
+    add_files(app, u, ws, {"meeting notes.md": NOTES, "stock.csv": CSV, "policies.pdf": pdf(PDF_PAGES),
+                           "photo.jpg": b"\xff\xd8\xff"})
+    col = c.post("/knowledge", json={"name": "Clinic", "workspace_id": ws["id"]}, headers=admin).json()
+    done = c.post(f"/knowledge/{col['id']}/index", params={"wait": "true"}, headers=admin).json()
+    return u, ws, done
+
+
+# ---- reading and cutting ------------------------------------------------------------------------------------------
+
+def test_pdf_csv_and_markdown_are_read():
+    pages = knowledge.extract("policies.pdf", pdf(PDF_PAGES))
+    assert [loc for loc, _ in pages] == ["page 1", "page 2"] and "134 degrees" in pages[1][1]
+    rows = knowledge.extract("stock.csv", CSV.encode())
+    assert rows[0][0] == "rows 2-4" and "medicine: amoxicillin; stock: 8; reorder_at: 20" in rows[0][1]
+    with pytest.raises(knowledge.KnowledgeError, match="isn't read yet"):
+        knowledge.extract("x.jpg", b"")
+    with pytest.raises(knowledge.KnowledgeError, match="no text"):
+        knowledge.extract("scan.pdf", pdf([""]))
+    with pytest.raises(knowledge.KnowledgeError, match="couldn't be read"):
+        knowledge.extract("broken.pdf", b"%PDF-1.4 garbage")
+
+
+def test_chunks_keep_their_heading_and_overlap():
+    chunks = knowledge.chunk([("", NOTES)])
+    assert any(loc == "Opening hours" and "closed on Fridays" in t for loc, t in chunks)
+    assert any(loc == "Vaccines" and "flu vaccine" in t for loc, t in chunks)
+    long = "\n\n".join(f"Paragraph {i} " + "word " * 60 for i in range(12))
+    parts = knowledge.chunk([("page 3", long)], size=500, overlap=80)
+    assert len(parts) > 3 and all(len(t) <= 500 + 100 for _, t in parts) and all(l == "page 3" for l, _ in parts)
+    assert parts[1][1][:40] in parts[0][1]                           # consecutive chunks overlap
+    giant = knowledge.chunk([("", "x" * 2500)], size=1000)
+    assert len(giant) >= 3                                            # one enormous "sentence" is still cut
+
+
+# ---- the API ------------------------------------------------------------------------------------------------------
+
+def test_index_reads_supported_files_and_reports_the_rest(env):
+    c, app, admin, calls = env
+    _, _, done = make_collection(c, app, admin)
+    assert done["state"] == "ready" and done["files"] == 4 and done["files_indexed"] == 3 and done["chunks"] >= 4
+    status = {f["name"]: (f["status"], f["note"]) for f in done["file_list"]}
+    assert status["photo.jpg"][0] == "skipped" and "isn't read yet" in status["photo.jpg"][1]
+    assert all(kind == "document" for kind, _ in calls["embed"])
+
+
+def test_retrieval_finds_the_right_chunk_and_answers_cite_it(env):
+    c, app, admin, calls = env
+    _, _, done = make_collection(c, app, admin)
+    resp = c.post(f"/knowledge/{done['id']}/ask", json={"question": "When is the clinic closed?"}, headers=admin)
+    assert resp.status_code == 200, resp.text
+    r = resp.json()
+    assert r["found"] is True and "Fridays" in r["answer"] and re.search(r"\[\d\]", r["answer"])
+    top = r["citations"][0]
+    assert top["file"] == "meeting notes.md" and "Opening hours" in top["loc"] and "closed on Fridays" in top["excerpt"]
+    assert set(top) == {"n", "file_id", "file", "loc", "score", "excerpt", "cited"} and top["cited"] is True
+    r = c.post(f"/knowledge/{done['id']}/ask", json={"question": "Autoclave sterilisation temperature?"},
+               headers=admin).json()
+    cited = [x for x in r["citations"] if x["cited"]]
+    assert "134" in r["answer"] and cited[0]["file"] == "policies.pdf" and cited[0]["loc"] == "page 2"
+    assert calls["embed"][-1][0] == "query"
+
+
+def test_not_found_is_honest(env):
+    c, app, admin, calls = env
+    _, _, done = make_collection(c, app, admin)
+    before = len(calls["model"])
+    r = c.post(f"/knowledge/{done['id']}/ask", json={"question": "What is the capital of Peru?"}, headers=admin).json()
+    assert r == {"answer": knowledge.NOT_FOUND, "found": False, "citations": [], "model": None}
+    assert len(calls["model"]) == before                             # nothing relevant: no model call, no guessing
+    r = c.post(f"/knowledge/{done['id']}/ask", json={"question": "Clinic parking rules on Saturdays?"},
+               headers=admin).json()                                   # retrieval finds "clinic", the model says no
+    assert r["found"] is False and r["citations"] == [] and "isn't in your documents" in r["answer"]
+
+
+def test_incremental_reindex(env):
+    c, app, admin, calls = env
+    u, ws, done = make_collection(c, app, admin)
+    calls["embed"].clear()
+    again = c.post(f"/knowledge/{done['id']}/index", params={"wait": "true"}, headers=admin).json()
+    assert calls["embed"] == [] and again["chunks"] == done["chunks"]            # nothing changed: nothing embedded
+    add_files(app, u, ws, {"stock.csv": CSV + "ibuprofen,5,40\n"})
+    c.post(f"/knowledge/{done['id']}/index", params={"wait": "true"}, headers=admin)
+    assert len(calls["embed"]) == 1 and "ibuprofen" in " ".join(calls["embed"][0][1])   # only the changed file
+    f = app.state.db.conn.execute("SELECT * FROM files WHERE name = 'policies.pdf'").fetchone()
+    files.delete_file(app.state.db.conn, app.state.storage.root, dict(f))
+    after = c.post(f"/knowledge/{done['id']}/index", params={"wait": "true"}, headers=admin).json()
+    assert "policies.pdf" not in {x["name"] for x in after["file_list"]}
+    assert not app.state.db.conn.execute("SELECT 1 FROM knowledge_chunks WHERE file_id = ?", (f["id"],)).fetchone()
+
+
+def test_another_users_collection_is_a_404(env):
+    c, app, admin, _ = env
+    _, ws, done = make_collection(c, app, admin)
+    bob = {"Authorization": f"Bearer {c.post('/users', json={'name': 'bob'}, headers=admin).json()['api_key']}"}
+    cid = done["id"]
+    assert c.get(f"/knowledge/{cid}", headers=bob).status_code == 404
+    assert c.post(f"/knowledge/{cid}/ask", json={"question": "closed?"}, headers=bob).status_code == 404
+    assert c.post(f"/knowledge/{cid}/index", headers=bob).status_code == 404
+    assert c.delete(f"/knowledge/{cid}", headers=bob).status_code == 404
+    assert c.post("/knowledge", json={"name": "mine", "workspace_id": ws["id"]}, headers=bob).status_code == 404
+    assert c.get("/knowledge", headers=bob).json() == []
+
+
+def test_limits_and_validation(env, monkeypatch):
+    c, app, admin, _ = env
+    monkeypatch.setattr(knowledge, "MAX_CHUNKS", 2)
+    _, ws, done = make_collection(c, app, admin)
+    errs = [f for f in done["file_list"] if f["status"] == "error"]
+    assert errs and "over the limit" in errs[0]["note"] and done["chunks"] <= 2
+    assert c.post("/knowledge", json={"name": "Clinic", "workspace_id": ws["id"]}, headers=admin).status_code == 409
+    empty = c.post("/knowledge", json={"name": "Empty", "workspace_id": ws["id"]}, headers=admin).json()
+    assert c.post(f"/knowledge/{empty['id']}/ask", json={"question": "x"}, headers=admin).status_code == 409
+    assert c.delete(f"/knowledge/{empty['id']}", headers=admin).json()["deleted"] is True
+
+
+# ---- privacy ----------------------------------------------------------------------------------------------------------
+
+def test_answers_and_embeddings_stay_on_trusted_or_own_pcs(env, monkeypatch):
+    c, app, admin, _ = env
+    _, _, done = make_collection(c, app, admin)
+    seen = {}
+    real = agents.call_model
+
+    async def spy(*a, **kw):
+        seen.update(kw)
+        return await real(*a, **kw)
+    monkeypatch.setattr(agents, "call_model", spy)
+    c.post(f"/knowledge/{done['id']}/ask", json={"question": "When is the clinic closed?"}, headers=admin)
+    assert seen["private"] is True
+
+    # the real embeddings route: a volunteer's PC never gets the job, a trusted PC does
+    del app.state.knowledge_embed
+    caps = {"job_types": ["embed"], "models": ["nomic-embed-text"], "isolation": "vm",
+            "sandbox_engine": {"backend": "cpu", "models": ["nomic-embed-text"]}}
+    bob = {"Authorization": f"Bearer {c.post('/users', json={'name': 'bob'}, headers=admin).json()['api_key']}"}
+    vol = {"Authorization": f"Bearer {c.post('/workers/register', json={'name': 'v', 'caps': caps}, headers=bob).json()['token']}"}
+    trusted = {"Authorization": f"Bearer {c.post('/workers/register', json={'name': 't', 'caps': caps}, headers=admin).json()['token']}"}
+    got = {}
+
+    def workers():
+        for _ in range(400):
+            assert c.post("/worker/lease", params={"wait": 0}, headers=vol).status_code == 204
+            r = c.post("/worker/lease", params={"wait": 0}, headers=trusted)
+            if r.status_code == 200:
+                got["job"] = r.json()
+                c.post(f"/worker/jobs/{r.json()['id']}/complete", headers=trusted,
+                       json={"result": {"embeddings": [[1.0, 0.0]], "prompt_eval_count": 3, "dimensions": 2}})
+                return
+    t = threading.Thread(target=workers, daemon=True)
+    t.start()
+    vecs = c.portal.call(knowledge.embed, app, user_of(app), ["clinic notes"], "document")
+    t.join(10)
+    assert vecs == [[1.0, 0.0]] and got["job"]["classification"] == "private"
+    assert got["job"]["spec"]["input"] == ["search_document: clinic notes"]       # nomic's task prefix
+
+
+# ---- the agent tool -------------------------------------------------------------------------------------------------
+
+def test_search_knowledge_agent_tool(env):
+    c, app, admin, _ = env
+    u, _, done = make_collection(c, app, admin)
+    conn = app.state.db.conn
+    tool = f"knowledge:{done['id']}"
+    assert any(t["id"] == tool for t in agents.available_tools(conn, u))
+    schemas, names = agents.tool_schemas(conn, u, [tool])
+    assert names["search_knowledge"] == "knowledge"
+    out = json.loads(c.portal.call(knowledge.agent_call, app, u, [done["id"]], {"query": "when is the clinic closed"}))
+    assert out["results"][0]["source"].startswith("meeting notes.md") and "Fridays" in out["results"][0]["text"]
+    cls, _ = agents.sandbox_placement({"tools": ["run_python", tool]}, {"image": "i", "cpus": 1, "memory_mb": 512})
+    assert cls == "private"                                          # a run that reads documents keeps its code private
+    bob = user_of(app, "admin") | {"id": 999}
+    with pytest.raises(Exception):
+        agents.tool_schemas(conn, bob, [tool])                      # someone else's collection: refused
+
+
+def test_cli_create_index_ask(env, capsys):
+    from shanidar.cli import main as cli
+    c, app, admin, _ = env
+    u = user_of(app)
+    files._ready(app.state)
+    ws = files.workspaces(app.state.db.conn, u)[0]
+    add_files(app, u, ws, {"meeting notes.md": NOTES})
+
+    class Admin:
+        def request(self, method, path, **kw):
+            kw.pop("timeout", None)
+            return c.request(method, path, headers=admin, **kw)
+    cli.main(["knowledge", "create", "Clinic", "--workspace", ws["name"]], client=Admin())
+    cli.main(["knowledge", "index", "Clinic"], client=Admin())
+    out = capsys.readouterr().out
+    assert "ready: 1 of 1 files" in out
+    cli.main(["knowledge", "ask", "Clinic", "When is the clinic closed?"], client=Admin())
+    out = capsys.readouterr().out
+    assert "Fridays" in out and "Sources:" in out and "meeting notes.md, Opening hours" in out

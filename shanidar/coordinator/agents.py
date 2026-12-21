@@ -214,6 +214,12 @@ def tool_schemas(conn, user: dict, tools: list[str]) -> tuple[list[dict], dict]:
         for sch in files.agent_schemas(conn, user, ws_ids):
             schemas.append(sch)
             names[sch["function"]["name"]] = files.AGENT_FUNCS[sch["function"]["name"]]
+    kn_ids = _knowledge_ids(tools)
+    if kn_ids:
+        from shanidar.coordinator import knowledge
+        knowledge._ready_conn(conn)
+        schemas.append(knowledge.agent_schema(conn, user, kn_ids))   # 404 for a collection that isn't yours
+        names["search_knowledge"] = "knowledge"
     schemas.append(FINISH)
     names["finish"] = "finish"
     return schemas, names
@@ -223,12 +229,21 @@ def _workspace_ids(tools: list[str]) -> list[int]:
     return [int(t[10:]) for t in tools if t.startswith("workspace:") and t[10:].isdigit()]
 
 
+def _knowledge_ids(tools: list[str]) -> list[int]:
+    return [int(t[10:]) for t in tools if t.startswith("knowledge:") and t[10:].isdigit()]
+
+
+def _uses_own_data(tools: list[str]) -> bool:
+    """Files or Knowledge: the run can see the user's documents, so its code stays on trusted or own PCs."""
+    return bool(_workspace_ids(tools) or _knowledge_ids(tools))
+
+
 def sandbox_placement(run: dict, spec: dict) -> tuple[str, dict]:
     """Where an agent's code (run_python, script plugins) may run. A run with Files stays private: trusted PCs
     or the user's own only. Without Files it may also go to volunteers, but there only inside a VM-level
     sandbox (requirements.isolation = "vm", spec.isolation tells the worker to use its VM runtime)."""
     req = jobs.batch_requirements(spec)
-    if _workspace_ids(run["tools"]):
+    if _uses_own_data(run["tools"]):
         return "private", req
     spec["isolation"] = "vm"
     return "public", {**req, "isolation": "vm"}
@@ -251,6 +266,12 @@ def available_tools(conn, user: dict) -> list[dict]:
     for w in files.workspaces(conn, user):
         out.append({"id": f"workspace:{w['id']}", "name": f"Files: {w['name']}", "kind": "files",
                     "description": f"Read and write text files in your {w['name']} workspace."})
+    from shanidar.coordinator import knowledge
+    knowledge._ready_conn(conn)
+    for c in conn.execute("SELECT id, name FROM knowledge_collections WHERE user_id = ? AND state = 'ready' "
+                          "ORDER BY name COLLATE NOCASE", (user["id"],)):
+        out.append({"id": f"knowledge:{c['id']}", "name": f"Knowledge: {c['name']}", "kind": "knowledge",
+                    "description": f"Search your {c['name']} documents and cite them."})
     return out
 
 
@@ -302,6 +323,12 @@ async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id
     if tool_id.startswith("workspace:"):
         return files.agent_call(conn, app.state.storage.root, user, run, _workspace_ids(run["tools"]), tool_id,
                                 args), {}
+    if tool_id == "knowledge":
+        from shanidar.coordinator import knowledge
+        try:
+            return await knowledge.agent_call(app, user, _knowledge_ids(run["tools"]), args), {}
+        except knowledge.KnowledgeError as e:
+            return json.dumps({"error": str(e)}), {}
     if tool_id == "run_python" or (tool_id.startswith("plugin:") and existing_job):
         if existing_job:
             job_id = existing_job
@@ -687,7 +714,8 @@ def register(app: FastAPI) -> None:
         conn = conn_of(request)
         tools_ = list(dict.fromkeys(body.tools))
         for t in tools_:
-            if t != "run_python" and not t.startswith("plugin:") and not (t.startswith("workspace:") and t[10:].isdigit()):
+            if t != "run_python" and not t.startswith("plugin:") and not (
+                    t.startswith(("workspace:", "knowledge:")) and t[10:].isdigit()):
                 raise HTTPException(422, f"unknown tool '{t}'")
         tool_schemas(conn, user, tools_)  # raises 404 for a plugin the user can't use
         rt = providers.route(body.model)

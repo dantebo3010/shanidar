@@ -250,6 +250,15 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     co.add_argument("-p", "--prompt", help="one task, then exit (otherwise an interactive session)")
     co.add_argument("--yes-reads", action="store_true",
                     help="with a non-local model, share file reads without asking each time")
+    kn = sub.add_parser("knowledge", help="ask questions about your own documents (with sources)")
+    kns = kn.add_subparsers(dest="kcmd", required=True)
+    kc = kns.add_parser("create", help="make a Files workspace searchable")
+    kc.add_argument("name"); kc.add_argument("--workspace", required=True, help="workspace name or id")
+    kns.add_parser("list")
+    ki = kns.add_parser("index", help="read new and changed files (unchanged ones are skipped)")
+    ki.add_argument("collection", help="collection name or id"); ki.add_argument("--no-wait", action="store_true")
+    ka = kns.add_parser("ask", help="ask a question; the answer cites your files")
+    ka.add_argument("collection"); ka.add_argument("question"); ka.add_argument("--model")
     ad = sub.add_parser("admin", help="admins: pilot invites, volunteer join codes, aggregate numbers")
     ads = ad.add_subparsers(dest="admcmd", required=True)
     inv = ads.add_parser("invite", help="N one-time sign-up codes that tag new accounts with a pilot name")
@@ -370,6 +379,49 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                 detail = r.text
             sys.exit(f"{r.status_code}: {detail}")
         return r.json()
+
+    if a.cmd == "knowledge":
+        def collection_id(ref):
+            if str(ref).isdigit():
+                return int(ref)
+            match = [c for c in call("GET", "/knowledge") if c["name"].lower() == str(ref).lower()]
+            if not match:
+                sys.exit(f"no collection called {ref!r} (shanidar knowledge list)")
+            return match[0]["id"]
+
+        def show(c):
+            p = c.get("progress") or {}
+            extra = f" ({p.get('files_done')}/{p.get('files_total')} files)" if c["state"] == "indexing" else ""
+            print(f"{c['id']:>3}  {c['name']:<24} {c['state']}{extra}: {c['files_indexed']} of {c['files']} files, "
+                  f"{c['chunks']} passages" + (f"  error: {c['error']}" if c.get("error") else ""))
+            for f in c.get("file_list") or []:
+                if f["status"] != "indexed":
+                    print(f"       {f['name']}: {f['status']} - {f['note']}")
+
+        if a.kcmd == "create":
+            ref = a.workspace
+            ws = [w for w in call("GET", "/files/workspaces") if str(w["id"]) == ref or w["name"].lower() == ref.lower()]
+            if not ws:
+                sys.exit(f"no workspace {ref!r}")
+            show(call("POST", "/knowledge", json={"name": a.name, "workspace_id": ws[0]["id"]}))
+            print(f"Next: shanidar knowledge index {a.name!r}")
+        elif a.kcmd == "list":
+            for c in call("GET", "/knowledge"):
+                show(c)
+        elif a.kcmd == "index":
+            show(call("POST", f"/knowledge/{collection_id(a.collection)}/index",
+                      params={} if a.no_wait else {"wait": "true"}, timeout=3600))
+        else:
+            r = call("POST", f"/knowledge/{collection_id(a.collection)}/ask",
+                     json={"question": a.question, **({"model": a.model} if a.model else {})}, timeout=600)
+            print(r["answer"])
+            shown = [c for c in r["citations"] if c["cited"]] or r["citations"]
+            if shown:
+                print("\nSources:")
+                for c in shown:
+                    print(f"  [{c['n']}] {c['file']}" + (f", {c['loc']}" if c["loc"] else "")
+                          + f"  (match {c['score']:.2f})")
+        return
 
     if a.cmd == "admin":
         if a.admcmd == "invite":

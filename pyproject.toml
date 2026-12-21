@@ -10,6 +10,7 @@ dependencies = [
     "psutil>=6.0",
     "nvidia-ml-py>=12.0",
     "cryptography>=43",
+    "pypdf>=7.4.2",
 ]
 
 [project.scripts]

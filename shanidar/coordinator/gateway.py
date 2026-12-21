@@ -483,6 +483,9 @@ def register(app: FastAPI) -> None:
         if body.get("dimensions"):
             return _oai_error(400, "dimensions is not supported for local/community models (they return their native size)")
         req = {"model": r.model}
+        # In-process callers (Knowledge) set the private flag: the texts come from the user's files, so the job
+        # may only run on trusted PCs or the user's own (an HTTP client can't set a scope key).
+        private = r.kind == providers.LOCAL or bool(request.scope.get(PRIVATE_SCOPE_KEY))
         if r.kind == providers.LOCAL:
             req["owner_only"] = user["id"]
             if not any(scheduler.has_model(json.loads(w["caps"]), r.model) and "embed" in json.loads(w["caps"]).get("job_types", [])
@@ -495,10 +498,12 @@ def register(app: FastAPI) -> None:
                 check_free_embed_quota(conn, user)
             except HTTPException as e:
                 return _oai_error(429, e.detail, "rate_limit_exceeded")
-            if not community_has_model(conn, r.model, "embed", user["id"]):
-                return _oai_error(404, f"no online community worker has '{r.model}' right now", "model_not_found")
+            if not community_has_model(conn, r.model, "embed", user["id"], private=private):
+                return _oai_error(404, f"no online {'trusted ' if private else 'community '}worker has '{r.model}' "
+                                       "right now" + (" (this request may contain your files, so it stays on trusted "
+                                                      "computers or yours)" if private else ""), "model_not_found")
         job = jobs.create_job(conn, user, "embed", {"model": r.model, "input": texts}, req,
-                              "private" if r.kind == providers.LOCAL else "public")
+                              "private" if private else "public")
         final = None
         async for kind, data in jobs.follow(request.app.state, job["id"], request.is_disconnected):
             if kind == "done":
