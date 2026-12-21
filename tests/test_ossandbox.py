@@ -628,7 +628,7 @@ def test_engine_never_claims_a_gpu_llama_cpp_cannot_see(monkeypatch, tmp_path, l
     assert launched == [(backend, backend == "vulkan")] * 2
     assert asked == [["--list-devices"]]                    # asked inside the sandbox, and only once an hour
     assert (e.note is None) if backend == "vulkan" else "sees no vulkan GPU inside the sandbox" in e.note
-    assert not eng.gpu_failures()                           # a missing driver isn't held against the model
+    assert not eng.gpu_failures() and not eng.gpu_failures(eng.SANDBOX_FAILURES)   # a missing driver isn't remembered
 
 
 def test_caps_do_not_advertise_a_gpu_the_sandbox_cannot_use(monkeypatch):
@@ -640,10 +640,86 @@ def test_caps_do_not_advertise_a_gpu_the_sandbox_cannot_use(monkeypatch):
         seen["devices"] = devices
         assert _caps(monkeypatch, True, base={"accelerator": "vulkan"})["ai_sandbox"]["gpu"] is gpu
     assert seen["download"] is False                        # a probe never downloads the engine
-    eng.remember_gpu_failure("gemma3:4b", "vulkan", "boom")
+    eng.remember_gpu_failure("gemma3:4b", "vulkan", "boom")                 # the owner's own engine: not the sandbox's
+    assert _caps(monkeypatch, True, base={"accelerator": "vulkan"})["ai_sandbox"]["gpu"] is True
+    eng.remember_gpu_failure("gemma3:4b", "vulkan", "boom", eng.SANDBOX_FAILURES)
     assert _caps(monkeypatch, True, base={"accelerator": "vulkan"})["ai_sandbox"]["gpu"] is False
     two = _caps(monkeypatch, True, models=("gemma3:4b", "qwen3:4b"), base={"accelerator": "vulkan"})
     assert two["ai_sandbox"]["gpu"] is True                 # one model still works on it
+
+
+@pytest.fixture()
+def both_engines(monkeypatch, tmp_path):
+    """(sandboxed, owner's) engines with a GPU both can see; `broken` holds the ones whose GPU start fails."""
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: {"ok": True})
+    monkeypatch.setattr(store, "installed", lambda n: {"files": [{"path": "m.gguf", "role": "model"}], "caps": []})
+    monkeypatch.setattr(store, "pick_backend", lambda: "vulkan")
+    broken = set()
+
+    def make(cls):
+        e = cls(idle_s=0)
+        e.ran = []
+        monkeypatch.setattr(e, "gpu_devices", lambda b, download=True: ["Vulkan0"])
+
+        def launch(name, meta, mf, mm, backend, on_gpu):
+            if on_gpu and e in broken:
+                raise eng.EngineError("failed to allocate")
+            e.ran.append(backend)
+        monkeypatch.setattr(e, "_launch", launch)
+        return e
+    return make(os_engine.OsSandboxEngine), make(eng.Engine), broken
+
+
+@pytest.mark.parametrize("sandbox_fails", [True, False])
+def test_a_gpu_failure_stays_with_the_engine_that_had_it(both_engines, sandbox_fails):
+    boxed, own, broken = both_engines
+    bad, good = (boxed, own) if sandbox_fails else (own, boxed)
+    broken.add(bad)
+    bad._start("gemma3:4b")
+    good._start("gemma3:4b")
+    assert bad.ran == ["cpu"] and good.ran == ["vulkan"] and good.note is None
+    broken.clear()
+    bad._start("gemma3:4b")
+    assert bad.ran == ["cpu", "cpu"]                        # remembered, by the one that failed
+    # each note names the command that clears ITS record
+    assert ("shanidar sandbox check --retry-gpu" in bad.note) is sandbox_fails
+    assert ("shanidar run gemma3:4b --retry-gpu" in bad.note) is not sandbox_fails
+    assert ("inside the sandbox" in bad.note) is sandbox_fails
+
+
+def test_an_existing_failure_file_still_counts_for_the_owners_engine_only(both_engines):
+    boxed, own, _ = both_engines
+    (store.HOME / "runner-gpu-failures.json").write_text(     # written before the records were split
+        json.dumps({"gemma3:4b": {"backend": "vulkan", "error": "old driver", "at": 1}}))
+    own._start("gemma3:4b")
+    boxed._start("gemma3:4b")
+    assert own.ran == ["cpu"] and "old driver" in own.note
+    assert boxed.ran == ["vulkan"] and boxed.note is None
+
+
+def test_each_retry_gpu_clears_its_own_record(monkeypatch, capsys):
+    from shanidar.cli import main as cli
+    from shanidar.runner import cli as runner_cli
+
+    def fail_both():
+        eng.remember_gpu_failure("gemma3:4b", "vulkan", "own")
+        eng.remember_gpu_failure("gemma3:4b", "vulkan", "boxed", eng.SANDBOX_FAILURES)
+    monkeypatch.setattr(probe, "docker_info", lambda: None)
+    monkeypatch.setattr(ossandbox, "selftest", lambda: {"ok": True, "checks": {}})
+    fail_both()
+    cli.main(["sandbox", "check"])                          # only shows it
+    assert "gemma3:4b (to try again: shanidar sandbox check --retry-gpu)" in capsys.readouterr().out
+    assert eng.gpu_failures(eng.SANDBOX_FAILURES)
+    cli.main(["sandbox", "check", "--retry-gpu"])
+    assert "will try the GPU again in the OS sandbox: gemma3:4b" in capsys.readouterr().out
+    assert not eng.gpu_failures(eng.SANDBOX_FAILURES) and eng.gpu_failures()["gemma3:4b"]["error"] == "own"
+    with pytest.raises(SystemExit, match="goes with check"):
+        cli.main(["sandbox", "status", "--retry-gpu"])
+    fail_both()
+    monkeypatch.setattr(store, "installed", lambda n: {"caps": []})
+    monkeypatch.setattr(eng.Engine, "ensure", lambda self, m: "http://127.0.0.1:1")
+    runner_cli.run("gemma3:4b", inp=io.StringIO("/exit\n"), out=io.StringIO(), retry_gpu=True)
+    assert not eng.gpu_failures() and eng.gpu_failures(eng.SANDBOX_FAILURES)["gemma3:4b"]["error"] == "boxed"
 
 
 def test_nothing_inside_the_sandbox_opens_nul():

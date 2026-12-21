@@ -44,6 +44,8 @@ class OsSandboxEngine(eng.Engine):
         self.device_lines: collections.deque[str] = collections.deque(maxlen=20)
 
     WHERE = "inside the sandbox"
+    FAILURES = eng.SANDBOX_FAILURES
+    RETRY = "shanidar sandbox check --retry-gpu"
 
     def _list_devices(self, exe: Path) -> str:
         proc = ossandbox.launch([str(exe), "--list-devices"], [exe.parent], exe.parent)

@@ -212,6 +212,8 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     sb = sub.add_parser("sandbox", help="the sandboxed engine volunteers use for other people's AI jobs")
     sb.add_argument("action", choices=["status", "pull", "check"],
                     help="status | pull (download the pinned image) | check (network isolation test)")
+    sb.add_argument("--retry-gpu", action="store_true",
+                    help="check: let models that failed on the GPU inside the OS sandbox try it again")
     sb.add_argument("--json", action="store_true", help="status: machine-readable (used by the installers)")
     sv = sub.add_parser("serve", help="OpenAI-compatible API for this PC's models at http://127.0.0.1:11435/v1")
     sv.add_argument("--port", type=int, default=11435)
@@ -288,7 +290,9 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
 
     if a.cmd == "sandbox":
         import json as _json
-        from shanidar.runner import ossandbox, sandbox, store as rstore
+        from shanidar.runner import engine as rengine, ossandbox, sandbox, store as rstore
+        if a.retry_gpu and a.action != "check":
+            sys.exit("--retry-gpu goes with check: shanidar sandbox check --retry-gpu")
         from shanidar.worker import probe
         from shanidar.cli.worker_cmd import _settings
         from shanidar.worker.agent import HOME
@@ -311,6 +315,13 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                       if os_sb.get("ok") else f"not usable: {os_sb.get('reason')}")
                 if checks:
                     print("  checks:", ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in checks.items()))
+                failed = rengine.gpu_failures(rengine.SANDBOX_FAILURES)
+                if failed and a.retry_gpu:
+                    rengine.forget_gpu_failure(record=rengine.SANDBOX_FAILURES)
+                    print(f"  will try the GPU again in the OS sandbox: {', '.join(sorted(failed))}")
+                elif failed:
+                    print(f"  on the CPU after failing to start on the GPU in the OS sandbox: {', '.join(sorted(failed))}"
+                          " (to try again: shanidar sandbox check --retry-gpu)")
                 if not d:
                     if not os_sb.get("ok"):
                         sys.exit(state["reason"])

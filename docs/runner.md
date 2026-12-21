@@ -32,7 +32,9 @@ shanidar serve               # OpenAI-compatible API at http://127.0.0.1:11435/v
   models off the GPU, and `SHANIDAR_LLAMA_SERVER` points to your own build. ROCm isn't pinned: AMD uses Vulkan.
 - **If the GPU won't start a model** (an old driver, not enough memory), the runner tries once more on the CPU,
   slower but answering, and says so. It remembers that model's GPU failure, so it doesn't fail the same way every
-  time: `shanidar run MODEL --retry-gpu` tries the GPU again.
+  time: `shanidar run MODEL --retry-gpu` tries the GPU again. Failures inside the OS sandbox (other people's AI
+  jobs) are kept apart, so they never slow down your own chats, or the other way round. `shanidar sandbox check`
+  lists them, and `shanidar sandbox check --retry-gpu` tries the GPU again there.
 - **Models**: GGUF files from Hugging Face. Each name maps to one repository pinned to a commit, one file per
   role, and that file's sha256 and size (`shanidar/runner/catalog.py`).
 

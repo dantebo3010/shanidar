@@ -247,7 +247,7 @@ def _gpu_in_sandbox(models: list[str]) -> bool:
         backend = store.pick_backend()
         if backend not in engine.GPU_BACKENDS or os.environ.get("SHANIDAR_RUNNER_CPU") == "1":
             return False
-        failed = {m for m, f in engine.gpu_failures().items() if f.get("backend") == backend}
+        failed = {m for m, f in engine.gpu_failures(engine.SANDBOX_FAILURES).items() if f.get("backend") == backend}
         if models and set(models) <= failed:
             return False
         return os_engine.engine().gpu_devices(backend, download=False) != []

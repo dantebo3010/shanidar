@@ -109,33 +109,35 @@ def parse_devices(out: str) -> list[str] | None:
     return [ln.split(":", 1)[0] for ln in lines if ":" in ln and not ln.startswith("(none)")]
 
 
-def _failures_file() -> Path:
-    return store.HOME / "runner-gpu-failures.json"
+# Two records of "this model wouldn't start on the GPU", never mixed: a problem only inside the sandbox must not move
+# the owner's own chats to the CPU, nor the other way round.
+OWN_FAILURES = "runner-gpu-failures.json"
+SANDBOX_FAILURES = "runner-gpu-failures-sandbox.json"
 
 
-def gpu_failures() -> dict:
+def gpu_failures(record: str = OWN_FAILURES) -> dict:
     """Models that failed to start on this PC's GPU before: {model: {backend, error, at}}."""
     try:
         import json
-        return json.loads(_failures_file().read_text(encoding="utf-8"))
+        return json.loads((store.HOME / record).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
-def remember_gpu_failure(model: str, backend: str, error: str) -> None:
+def remember_gpu_failure(model: str, backend: str, error: str, record: str = OWN_FAILURES) -> None:
     import json
-    data = gpu_failures()
+    data = gpu_failures(record)
     data[model] = {"backend": backend, "error": error[:300], "at": time.time()}
-    _failures_file().parent.mkdir(parents=True, exist_ok=True)
-    _failures_file().write_text(json.dumps(data, indent=1), encoding="utf-8")
+    store.HOME.mkdir(parents=True, exist_ok=True)
+    (store.HOME / record).write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
-def forget_gpu_failure(model: str | None = None) -> None:
+def forget_gpu_failure(model: str | None = None, record: str = OWN_FAILURES) -> None:
     """Try the GPU again (for one model, or all)."""
     import json
-    data = {} if model is None else {k: v for k, v in gpu_failures().items() if k != model}
-    if _failures_file().exists():
-        _failures_file().write_text(json.dumps(data, indent=1), encoding="utf-8")
+    data = {} if model is None else {k: v for k, v in gpu_failures(record).items() if k != model}
+    if (store.HOME / record).exists():
+        (store.HOME / record).write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
 def free_vram_mb() -> int | None:
@@ -211,11 +213,11 @@ class Engine:
         mmproj = next((d / f["path"] for f in meta["files"] if f["role"] == "mmproj"), None)
         backend = self.backend or store.pick_backend()
         gpu_backend = backend in GPU_BACKENDS and os.environ.get("SHANIDAR_RUNNER_CPU") != "1"
-        failed = gpu_failures().get(name)
+        failed = gpu_failures(self.FAILURES).get(name)
         if gpu_backend and failed and failed.get("backend") == backend:
             gpu_backend = False
-            self.note = (f"{name} runs on the CPU: it failed to start on the {backend} GPU before "
-                         f"({failed.get('error', '')[:120]}). Run `shanidar run {name} --retry-gpu` to try again.")
+            self.note = (f"{name} runs on the CPU: it failed to start on the {backend} GPU {self.WHERE} before "
+                         f"({failed.get('error', '')[:120]}). Run `{self.RETRY.format(name=name)}` to try again.")
         else:
             self.note = None
         if gpu_backend and self.gpu_devices(backend) == []:
@@ -230,12 +232,14 @@ class Engine:
             self._launch(name, meta, model_file, mmproj, backend, on_gpu=True)
         except EngineError as e:
             # One honest retry on the CPU: slower, but it answers. The failure is remembered for this model.
-            remember_gpu_failure(name, backend, str(e))
-            self.note = f"{name} failed to start on the {backend} GPU, so it runs on the CPU (slower). Reason: {str(e)[:160]}"
+            remember_gpu_failure(name, backend, str(e), self.FAILURES)
+            self.note = f"{name} failed to start on the {backend} GPU {self.WHERE}, so it runs on the CPU (slower). Reason: {str(e)[:160]}"
             print(f"[runner] {self.note}")
             self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
 
     WHERE = "on this PC"
+    FAILURES = OWN_FAILURES
+    RETRY = "shanidar run {name} --retry-gpu"
 
     def gpu_devices(self, backend: str, download: bool = True) -> list[str] | None:
         """The GPUs llama.cpp itself sees where this engine runs it ([] = none, None = can't tell). Kept for an hour."""
