@@ -37,13 +37,20 @@ def test_catalogue_is_fully_pinned():
     assert catalog.canonical("all-minilm:latest") == "all-minilm" and catalog.canonical("gemma3:4b") == "gemma3:4b"
 
 
-@pytest.mark.parametrize("host,driver,want", [
-    ("windows", "617.42", "cuda"), ("windows", "531.10", "cpu"), ("windows", None, "cpu"),
-    ("linux", "575.51", "cuda"), ("linux", "560.0", "cpu"), ("darwin-arm64", None, "metal"), ("darwin-x64", None, "cpu")])
-def test_backend_choice(host, driver, want, monkeypatch):
+@pytest.mark.parametrize("host,driver,vendor,want", [
+    ("windows", "617.42", "nvidia", "cuda"),       # NVIDIA, new driver
+    ("windows", "531.10", "nvidia", "vulkan"),     # NVIDIA, driver too old for CUDA 12.4: Vulkan still uses the GPU
+    ("windows", None, "amd", "vulkan"),            # Radeon
+    ("windows", None, "intel", "vulkan"),          # Intel Arc / iGPU
+    ("windows", None, "none", "cpu"),
+    ("linux", "575.51", "nvidia", "cuda"), ("linux", "560.0", "nvidia", "vulkan"),
+    ("linux", None, "amd", "vulkan"), ("linux", None, "none", "cpu"),
+    ("darwin-arm64", None, "apple", "metal"),      # Apple Silicon
+    ("darwin-x64", None, "none", "cpu")])          # Intel Mac
+def test_backend_choice(host, driver, vendor, want, monkeypatch):
     monkeypatch.delenv("SHANIDAR_LLAMA_BACKEND", raising=False)
-    assert store.pick_backend(host, driver) == want
-    assert (host, want) in catalog.LLAMA_BUILDS
+    assert store.pick_backend(host, driver, vendor) == want
+    assert (host, want) in catalog.LLAMA_BUILDS                        # there is a pinned build for it
 
 
 def test_forced_backend_must_exist(monkeypatch):

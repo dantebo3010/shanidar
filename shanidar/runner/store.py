@@ -143,9 +143,13 @@ def nvidia_driver() -> str | None:
         return None
 
 
-def pick_backend(host: str | None = None, driver: str | None = "probe") -> str:
-    """CUDA for NVIDIA with a new enough driver (CUDA 12.4 needs 551+ on Windows, 12.8 needs 570+ on Linux);
-    Metal on Apple Silicon; otherwise CPU. Vulkan (AMD/Intel GPUs) is opt-in via SHANIDAR_LLAMA_BACKEND."""
+def pick_backend(host: str | None = None, driver: str | None = "probe", vendor: str | None = "probe") -> str:
+    """The llama.cpp build for this PC's GPU:
+      NVIDIA with a new enough driver  -> CUDA (CUDA 12.4 needs driver 551+ on Windows, 12.8 needs 570+ on Linux)
+      AMD or Intel GPU, or an NVIDIA GPU with an older driver -> Vulkan (one build works on all three)
+      Apple Silicon -> Metal (unified memory)
+      no usable GPU -> CPU
+    SHANIDAR_LLAMA_BACKEND forces one (e.g. "cpu", "vulkan"), if this OS has a pinned build for it."""
     host = host or host_key()
     forced = os.environ.get("SHANIDAR_LLAMA_BACKEND")
     if forced:
@@ -162,6 +166,11 @@ def pick_backend(host: str | None = None, driver: str | None = "probe") -> str:
                 return "cuda"
         except ValueError:
             pass
+        if vendor == "probe":
+            from shanidar.runner import gpu
+            vendor = gpu.detect()["vendor"]
+        if drv or vendor in ("nvidia", "amd", "intel"):
+            return "vulkan"
     return "cpu"
 
 

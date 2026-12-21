@@ -206,6 +206,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     pu.add_argument("--wait", action="store_true", help="with --on-my-pcs: show progress until done")
     rn = sub.add_parser("run", help="chat with a downloaded model in the terminal, on this PC only")
     rn.add_argument("model")
+    rn.add_argument("--retry-gpu", action="store_true", help="try the GPU again after an earlier GPU failure")
     sub.add_parser("list", help="models downloaded on this PC (Shanidar runner)")
     rmp = sub.add_parser("rm", help="delete a downloaded model from this PC"); rmp.add_argument("model")
     sb = sub.add_parser("sandbox", help="the sandboxed engine volunteers use for other people's AI jobs")
@@ -326,7 +327,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
             if a.cmd == "pull":
                 print(runner_cli.pull(a.model))
             elif a.cmd == "run":
-                runner_cli.run(a.model)
+                runner_cli.run(a.model, retry_gpu=a.retry_gpu)
             elif a.cmd == "list":
                 print(runner_cli.list_models())
             elif a.cmd == "rm":

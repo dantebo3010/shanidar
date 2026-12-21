@@ -208,3 +208,48 @@ before starting), maybe a small helper for error codes.
   unreachable) show one plain sentence and one suggestion each.
 - [ ] The technical message stays available behind a "details" toggle.
 - [ ] Screenshots before/after in the pull request.
+
+## 19. Test Shanidar on an Apple Silicon Mac and report the speed
+**Difficulty:** easy (no code)
+**Why:** Apple Silicon Macs are some of the best machines for running AI models (shared memory, Metal), but the
+maintainers don't have one. Real numbers decide what we can promise Mac owners.
+**How:**
+```bash
+brew install uv          # or: curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/peshawa65/shanidar.git && cd shanidar && uv sync
+uv run python scripts/ci_runner_smoke.py --gpu      # tiny model, CPU then Metal
+uv run shanidar pull gemma3:4b                     # 3.3 GB
+uv run shanidar run gemma3:4b                      # ask a few questions; note the speed it reports
+```
+**Done when:** you comment on the issue with this filled in:
+```
+Mac model / chip:            (e.g. MacBook Air M2)
+Memory (GB):
+macOS version:
+smoke test --gpu output:     (paste the [cpu] and [gpu] lines)
+gemma3:4b on Metal:          tokens/s =       context =
+Plugged in or on battery?:
+Anything that went wrong:
+```
+
+## 20. Test Shanidar on an AMD Radeon GPU (Windows or Linux) and report the speed
+**Difficulty:** easy (no code)
+**Why:** Shanidar uses Vulkan for AMD GPUs automatically. We've tested the detection, but not the speed on a real
+Radeon, and that's the most common gaming GPU after NVIDIA.
+**How (Windows; Linux is the same without `winget`):**
+```powershell
+winget install --id astral-sh.uv -e
+git clone https://github.com/peshawa65/shanidar.git; cd shanidar; uv sync
+uv run python scripts/ci_runner_smoke.py --gpu
+uv run shanidar pull gemma3:4b
+uv run shanidar run gemma3:4b
+```
+**Done when:** you comment on the issue with:
+```
+GPU model and VRAM:          (e.g. RX 6700 XT, 12 GB)
+OS and driver version:
+smoke test --gpu output:     (paste the [cpu] and [gpu] lines)
+gemma3:4b on Vulkan:         tokens/s =       context =
+Did it fall back to CPU?:    (the "note:" line, if any)
+```
+If it falls back to the CPU, that's a useful result too: paste the note, it says why.

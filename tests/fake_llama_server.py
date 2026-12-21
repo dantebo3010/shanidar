@@ -15,6 +15,9 @@ MODEL = os.path.basename(a.m)
 if "broken" in MODEL:
     print("error: failed to load model (fake)", file=sys.stderr, flush=True)
     sys.exit(1)
+if os.environ.get("FAKE_LLAMA_GPU_FAIL") == "1" and a.ngl not in (None, "0"):
+    print("error: ggml_vulkan: failed to allocate device memory (fake)", file=sys.stderr, flush=True)
+    sys.exit(1)
 
 
 class H(BaseHTTPRequestHandler):

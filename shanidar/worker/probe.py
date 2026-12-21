@@ -49,27 +49,30 @@ def _nvidia() -> dict | None:
         return None
 
 
-def _apple() -> dict | None:
-    """Apple Silicon: the GPU shares system memory; Ollama can use roughly two thirds of it."""
-    if os_name() != "darwin" or arch() != "arm64":
+def _other_gpu() -> dict | None:
+    """AMD / Intel (Vulkan) and Apple Silicon (Metal), from the runner's vendor detection (shanidar/runner/gpu.py).
+    gpu_memory_mb is what a model may use: VRAM, or for Apple Silicon a share of the unified memory."""
+    from shanidar.runner import gpu as rgpu
+    info = rgpu.detect()
+    if info["vendor"] in ("none", "nvidia"):     # NVIDIA without a working NVML: treated as unknown here
         return None
-    try:
-        chip = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
-                              timeout=5).stdout.strip() or "Apple Silicon"
-    except Exception:
-        chip = "Apple Silicon"
-    return {"gpu_name": chip, "vram_gb": round(psutil.virtual_memory().total / 2**30 * 0.66, 1),
-            "accelerator": "metal", "unified_memory": True}
-
-
-def _amd() -> dict | None:
-    if os_name() != "linux" or not shutil.which("rocm-smi"):
-        return None
-    return {"gpu_name": "AMD GPU (ROCm)", "vram_gb": 0, "accelerator": "rocm"}
+    usable = rgpu.usable_mb(info)
+    out = {"gpu_name": info["name"], "vram_gb": round((usable or 0) / 1024, 1), "gpu_vendor": info["vendor"],
+           "accelerator": "metal" if info["vendor"] == "apple" else "vulkan", "gpu_memory_mb": usable}
+    if info.get("unified"):
+        out["unified_memory"] = True
+    return out
 
 
 def gpu() -> dict:
-    return _nvidia() or _apple() or _amd() or {"gpu_name": None, "vram_gb": 0, "accelerator": "none"}
+    n = _nvidia()
+    if n:
+        return {**n, "gpu_vendor": "nvidia", "gpu_memory_mb": int(n["vram_gb"] * 1024)}
+    try:
+        other = _other_gpu()
+    except Exception:
+        other = None
+    return other or {"gpu_name": None, "vram_gb": 0, "accelerator": "none"}
 
 
 _SHOW_CACHE: dict[str, list[str]] = {}  # model digest -> capabilities (a digest never changes meaning)

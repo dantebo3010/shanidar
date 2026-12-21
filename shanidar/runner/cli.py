@@ -54,18 +54,24 @@ def rm(model: str) -> str:
     return f"removed {model}" if store.remove(model) else f"{model} is not downloaded"
 
 
-def run(model: str, inp=None, out=None) -> None:
+def run(model: str, inp=None, out=None, retry_gpu: bool = False) -> None:
     """Interactive chat on this PC. /clear forgets the conversation, /exit quits."""
     inp, out = inp or sys.stdin, out or sys.stdout
     name = catalog.canonical(model)
     if not store.installed(name):
         out.write(f"{name} is not downloaded yet: shanidar pull {name}\n")
         return
+    if retry_gpu:
+        engine.forget_gpu_failure(name)
     e = engine.engine()
     out.write(f"loading {name}…\n")
     out.flush()
     e.ensure(name)
-    out.write(f"{name} on this PC (context {e.ctx} tokens). /clear forgets, /exit quits.\n")
+    st = e.status()
+    if st.get("note"):
+        out.write(f"note: {st['note']}\n")
+    where = {"cpu": "the CPU", None: "this PC"}.get(st.get("backend"), f"the GPU ({st.get('backend')})")
+    out.write(f"{name} on {where}, context {e.ctx} tokens. /clear forgets, /exit quits.\n")
     messages = []
     while True:
         out.write("\n› ")

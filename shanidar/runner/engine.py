@@ -86,6 +86,49 @@ def kv_bytes_per_token(meta: dict) -> int:
     return int(layers * head_kv * (k_len + v_len) * 2)
 
 
+GPU_BACKENDS = ("cuda", "vulkan", "metal", "rocm")
+VULKAN_HEADROOM = 0.85   # Vulkan/Metal can't tell us what's free right now: leave room for the desktop and other apps
+
+
+def gpu_free_mb(backend: str) -> int | None:
+    """Memory the model may use on the GPU: measured free VRAM for NVIDIA (CUDA); for AMD/Intel (Vulkan) and Apple
+    Silicon (Metal) the detected size with headroom. None if unknown (then a modest context is chosen)."""
+    if backend == "cuda":
+        return free_vram_mb()
+    from shanidar.runner import gpu
+    mb = gpu.usable_mb(gpu.detect())
+    return int(mb * VULKAN_HEADROOM) if mb else None
+
+
+def _failures_file() -> Path:
+    return store.HOME / "runner-gpu-failures.json"
+
+
+def gpu_failures() -> dict:
+    """Models that failed to start on this PC's GPU before: {model: {backend, error, at}}."""
+    try:
+        import json
+        return json.loads(_failures_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def remember_gpu_failure(model: str, backend: str, error: str) -> None:
+    import json
+    data = gpu_failures()
+    data[model] = {"backend": backend, "error": error[:300], "at": time.time()}
+    _failures_file().parent.mkdir(parents=True, exist_ok=True)
+    _failures_file().write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def forget_gpu_failure(model: str | None = None) -> None:
+    """Try the GPU again (for one model, or all)."""
+    import json
+    data = {} if model is None else {k: v for k, v in gpu_failures().items() if k != model}
+    if _failures_file().exists():
+        _failures_file().write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
 def free_vram_mb() -> int | None:
     try:
         import pynvml
@@ -153,20 +196,40 @@ class Engine:
         d = store.model_path(name)
         model_file = next(d / f["path"] for f in meta["files"] if f["role"] == "model")
         mmproj = next((d / f["path"] for f in meta["files"] if f["role"] == "mmproj"), None)
+        backend = self.backend or store.pick_backend()
+        gpu_backend = backend in GPU_BACKENDS and os.environ.get("SHANIDAR_RUNNER_CPU") != "1"
+        failed = gpu_failures().get(name)
+        if gpu_backend and failed and failed.get("backend") == backend:
+            gpu_backend = False
+            self.note = (f"{name} runs on the CPU: it failed to start on the {backend} GPU before "
+                         f"({failed.get('error', '')[:120]}). Run `shanidar run {name} --retry-gpu` to try again.")
+        else:
+            self.note = None
+        if not gpu_backend:
+            self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
+            return
+        try:
+            self._launch(name, meta, model_file, mmproj, backend, on_gpu=True)
+        except EngineError as e:
+            # One honest retry on the CPU: slower, but it answers. The failure is remembered for this model.
+            remember_gpu_failure(name, backend, str(e))
+            self.note = f"{name} failed to start on the {backend} GPU, so it runs on the CPU (slower). Reason: {str(e)[:160]}"
+            print(f"[runner] {self.note}")
+            self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
+
+    def _launch(self, name: str, meta: dict, model_file: Path, mmproj: Path | None, backend: str, on_gpu: bool) -> None:
         own = os.environ.get("SHANIDAR_LLAMA_SERVER")  # your own llama-server build (or a test double)
-        exe = Path(own) if own else store.server_binary(self.backend)
-        on_gpu = (self.backend or store.pick_backend()) in ("cuda", "metal", "vulkan")
+        exe = Path(own) if own else store.server_binary(backend)
         hdr = gguf_metadata(model_file)
         ctx = choose_ctx(model_file.stat().st_size, mmproj.stat().st_size if mmproj else 0, hdr,
-                         free_vram_mb() if on_gpu else None, on_gpu)
+                         gpu_free_mb(backend) if on_gpu else None, on_gpu)
         port = _free_port()
         cmd = [sys.executable, str(exe)] if exe.suffix == ".py" else [str(exe)]
         args = [*cmd, "-m", str(model_file), "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx),
                 "-np", "1",          # one request at a time: the whole context is for it
                 "--jinja",           # the model's own chat template: tool calls work as the model expects
                 "--no-webui"]
-        if on_gpu:
-            args += ["-ngl", "999"]  # every layer on the GPU
+        args += ["-ngl", "999"] if on_gpu else ["-ngl", "0"]   # every layer on the GPU, or none
         if mmproj:
             args += ["--mmproj", str(mmproj)]
         if "embedding" in meta["caps"]:
@@ -179,6 +242,7 @@ class Engine:
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         threading.Thread(target=self._drain, args=(self.proc,), daemon=True).start()
         self.model, self.url, self.ctx = name, f"http://127.0.0.1:{port}", ctx
+        self.running_backend = backend if on_gpu else "cpu"
         deadline = time.monotonic() + START_TIMEOUT_S
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
@@ -194,7 +258,6 @@ class Engine:
             time.sleep(0.25)
         self.stop()
         raise EngineError(f"{name} did not load within {START_TIMEOUT_S:.0f}s")
-
     def _drain(self, proc) -> None:
         for line in proc.stderr:
             line = line.rstrip()
@@ -246,8 +309,8 @@ class Engine:
         return _Use()
 
     def status(self) -> dict:
-        return {"model": self.model, "ctx": self.ctx, "url": self.url,
-                "running": bool(self.proc and self.proc.poll() is None)}
+        return {"model": self.model, "ctx": self.ctx, "url": self.url, "backend": getattr(self, "running_backend", None),
+                "note": getattr(self, "note", None), "running": bool(self.proc and self.proc.poll() is None)}
 
 
 _ENGINE: Engine | None = None

@@ -16,13 +16,23 @@ shanidar serve               # OpenAI-compatible API at http://127.0.0.1:11435/v
 
 ## What gets downloaded, and how it's checked
 
-- **llama-server**: build `b12809` from github.com/ggml-org/llama.cpp, the right one for this PC:
-  - Windows or Linux with an NVIDIA driver new enough: CUDA (Windows also gets the CUDA runtime archive);
-  - Apple Silicon: Metal;
-  - otherwise: CPU.
+- **llama-server**: build `b12809` from github.com/ggml-org/llama.cpp, the right one for this PC's GPU, picked
+  automatically:
 
-  `SHANIDAR_LLAMA_BACKEND=vulkan` picks the Vulkan build (AMD/Intel GPUs on Windows/Linux). `SHANIDAR_LLAMA_SERVER`
-  points to your own build instead.
+  | This PC has | Backend | Memory a model may use |
+  | --- | --- | --- |
+  | NVIDIA GPU, driver new enough (551+ Windows, 570+ Linux) | CUDA (Windows also gets the CUDA runtime archive) | free VRAM, measured |
+  | AMD Radeon or Intel GPU, or NVIDIA with an older driver | Vulkan | the card's VRAM, minus 15% headroom |
+  | Apple Silicon Mac | Metal | 2/3 of the unified memory (`SHANIDAR_UNIFIED_MEMORY_SHARE`), minus 15% |
+  | no usable GPU (incl. Intel Macs) | CPU | — |
+
+  The GPU is found from the Windows display-adapter registry, Linux `/sys/class/drm`, or macOS `sysctl`
+  (`shanidar/runner/gpu.py`); with several, the strongest real one wins. `SHANIDAR_GPU_MEMORY_MB` overrides the
+  memory figure, `SHANIDAR_LLAMA_BACKEND=cpu|vulkan|cuda|metal` forces a backend, `SHANIDAR_RUNNER_CPU=1` keeps
+  models off the GPU, and `SHANIDAR_LLAMA_SERVER` points to your own build. ROCm isn't pinned: AMD uses Vulkan.
+- **If the GPU won't start a model** (an old driver, not enough memory), the runner tries once more on the CPU,
+  slower but answering, and says so. It remembers that model's GPU failure, so it doesn't fail the same way every
+  time: `shanidar run MODEL --retry-gpu` tries the GPU again.
 - **Models**: GGUF files from Hugging Face. Each name maps to one repository pinned to a commit, one file per
   role, and that file's sha256 and size (`shanidar/runner/catalog.py`).
 
