@@ -90,12 +90,34 @@ def _private_new_file(path: Path) -> bool:
     os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     if os.name != "nt":
         return (path.stat().st_mode & 0o077) == 0
-    sid = current_user_sid()
-    if not sid:
-        return False
     # Exactly ONE entry: full control for this user, and protected (P) so nothing is inherited. Set directly, so
     # what Windows adds on its own (OWNER RIGHTS, Administrators on servers, ...) can't stay behind.
-    return set_dacl(path, f"D:P(A;;FA;;;{sid})") and dacl_sddl(path) == f"D:P(A;;FA;;;{sid})"
+    want = owner_only_sddl()
+    return bool(want) and set_dacl(path, want) and dacl_sddl(path) == canonical_sddl(want)
+
+
+def owner_only_sddl() -> str | None:
+    """One entry: full control for this user, protected so nothing is inherited (Windows)."""
+    sid = current_user_sid()
+    return f"D:P(A;;FA;;;{sid})" if sid else None
+
+
+def canonical_sddl(sddl: str) -> str | None:
+    """The SDDL exactly as Windows writes it back. Windows swaps some SIDs for short names (the built-in
+    Administrator, S-1-5-21-...-500, becomes "LA"), so compare canonical forms, never our own spelling."""
+    import ctypes
+    adv = ctypes.WinDLL("advapi32")
+    k32 = ctypes.WinDLL("kernel32")
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    sd, text = ctypes.c_void_p(), ctypes.c_wchar_p()
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(ctypes.c_wchar_p(sddl), 1, ctypes.byref(sd), None):
+        return None
+    try:
+        if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x00000004, ctypes.byref(text), None):
+            return None
+        return text.value
+    finally:
+        k32.LocalFree(sd)
 
 
 def current_user_sid() -> str | None:

@@ -274,8 +274,8 @@ def test_archive_is_readable_by_its_owner_only(tmp_path):
     if os.name != "nt":
         assert stat.S_IMODE(r["path"].stat().st_mode) == 0o600
     else:
-        sid = backup.current_user_sid()
-        assert sid and backup.dacl_sddl(r["path"]) == f"D:P(A;;FA;;;{sid})"     # exactly: this user, protected
+        want = backup.owner_only_sddl()
+        assert want and backup.dacl_sddl(r["path"]) == backup.canonical_sddl(want)   # exactly: this user, protected
         acl = subprocess.run(["icacls", str(r["path"])], capture_output=True, text=True).stdout.lower()
         for broad in ("everyone", "\\users:", "authenticated users", "owner rights", "administrators"):
             assert broad not in acl, f"the backup is readable by {broad}: {acl}"
@@ -289,9 +289,18 @@ def test_extra_explicit_entries_are_removed_too(tmp_path):
     f.write_bytes(b"x")
     assert backup.set_dacl(f, "D:P(A;;FR;;;BU)(A;;FA;;;OW)(A;;FA;;;BA)(A;;FA;;;SY)")   # Users, OWNER RIGHTS, admins
     assert "(A;;FR;;;BU)" in backup.dacl_sddl(f)
-    sid = backup.current_user_sid()
-    assert backup.set_dacl(f, f"D:P(A;;FA;;;{sid})") and backup.dacl_sddl(f) == f"D:P(A;;FA;;;{sid})"
+    want = backup.owner_only_sddl()
+    assert backup.set_dacl(f, want) and backup.dacl_sddl(f) == backup.canonical_sddl(want)
     assert f.read_bytes() == b"x"                                                    # and we can still read it
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access lists")
+def test_canonical_sddl_uses_windows_short_names(tmp_path):
+    """GitHub's runners run as the built-in Administrator; Windows writes that SID back as "LA"."""
+    sid = backup.current_user_sid()
+    admin = sid.rsplit("-", 1)[0] + "-500" if sid.startswith("S-1-5-21-") else sid
+    assert backup.canonical_sddl(f"D:P(A;;FA;;;{admin})") in (f"D:P(A;;FA;;;{admin})", "D:P(A;;FA;;;LA)")
+    assert backup.canonical_sddl("D:P(A;;FA;;;S-1-5-32-545)") == "D:P(A;;FA;;;BU)"
 
 
 def test_unsafe_targets_are_refused(tmp_path):
