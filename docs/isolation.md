@@ -69,8 +69,13 @@ without evidence the answer is the weaker one. It shows on the **Computers** pag
 | **VM sandbox** (`vm`) | The job's container runs inside a virtual machine, or under gVisor, a sandbox kernel that stands in for the real one. Code in the job only ever talks to that VM or sandbox kernel, never to the owner's own operating system. | Windows with Docker Desktop (WSL2 or Hyper-V), any Mac with Docker Desktop/OrbStack/Colima, Linux with gVisor (`runsc`) or Kata Containers installed. |
 | **Container** (`container`) | A normal Docker container. It's separated from the rest of the PC by the operating system, but it shares the owner's kernel: a kernel bug could let a job out. | Linux with plain Docker, Docker inside a WSL2 distribution. |
 
-**Code jobs on volunteers' PCs are CPU-only for now**: no GPU is passed into the VM sandbox for someone else's code
-(why, and the options: [gpu-sandbox-research.md](gpu-sandbox-research.md)).
+**GPUs and other people's code on volunteers' PCs.** Agent code (Run Python, script plugins started by an agent)
+is **CPU-only** there: no GPU is passed into the VM sandbox for it. **Docker batch and training jobs** (Labs,
+sweeps, script plugins run directly) **can use a volunteer's NVIDIA GPU** (user decision, 2026-12-22). That means
+other people's code reaches the volunteer's graphics driver: on Windows through WSL2 GPU paravirtualization, on
+Linux through the NVIDIA container runtime. **Neither is a documented security boundary for untrusted code.** A
+bug in the graphics driver could let such a job out of its sandbox. Details and the options:
+[gpu-sandbox-research.md](gpu-sandbox-research.md).
 
 Every job container also gets: no network, a read-only system, no admin rights, CPU/memory/process limits,
 only its own two empty folders, and only images the PC's owner allows.
@@ -109,7 +114,8 @@ A PC also reports, separately, how it can answer other people's AI jobs: `isolat
 | Agent **code** (Run Python, script plugins) from runs without Files | yes, normal rules | only in a **VM sandbox** |
 | Other private work | yes | never |
 | Community chat and embeddings (other people's AI jobs) | yes | only in the **OS sandbox** or the **VM sandbox** (no network, model read-only); never the volunteer's own Ollama |
-| Other public jobs (code) | yes | yes (containers; agent code only in a VM sandbox) |
+| Other public jobs (code: Docker batch and training jobs, Labs, sweeps, script plugins run directly) | yes | yes, in containers. **They can use the volunteer's NVIDIA GPU**, so other people's code reaches the volunteer's graphics driver, which is **not a documented security boundary** ([why](gpu-sandbox-research.md)) |
+| GPU for agent code | yes | **never** (CPU-only) |
 
 ## Nothing is kept on the volunteer's PC
 

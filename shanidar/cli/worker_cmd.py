@@ -39,6 +39,22 @@ def ai_jobs_line(cfg: dict, docker="probe") -> str:
     return line
 
 
+def gpu_code_line(cfg: dict, lim, docker="probe") -> str | None:
+    """One plain line when other people's Docker jobs can use this PC's GPU (user decision 2026-12-22)."""
+    if cfg.get("trusted") or lim.use_gpu is False or cfg.get("use_gpu") is False:
+        return None
+    try:
+        from shanidar.worker import probe
+        d = probe.docker_info() if docker == "probe" else docker
+    except Exception:
+        return None
+    if not (d or {}).get("docker_gpu"):
+        return None
+    return ("GPU: other people's Docker training jobs can use your NVIDIA GPU. Their code then reaches your graphics "
+            "driver, which is not a documented security boundary (docs/isolation.md). To stop it, set "
+            "\"use_gpu\": false in your limits file (this PC then uses no graphics card for anyone's work).")
+
+
 def status(home: Path = HOME, docker="probe") -> str:
     cfg = _settings(home)
     lim, problems = load(home)
@@ -56,6 +72,9 @@ def status(home: Path = HOME, docker="probe") -> str:
     lines.append("State: " + ("not taking new work: " + "; ".join(reasons) if reasons else "active (taking work)"))
     if cfg.get("token"):
         lines.append(ai_jobs_line(cfg, docker))
+        gpu = gpu_code_line(cfg, lim, docker)
+        if gpu:
+            lines.append(gpu)
     try:
         low = idle.low_memory(**({"min_ram_mb": lim.min_free_ram_mb} if lim.min_free_ram_mb is not None else {}))
         lines.append(f"Memory: {idle.free_ram_mb()} MB free" + (f" - {low}; other people's AI jobs are not started"
