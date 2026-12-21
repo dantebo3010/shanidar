@@ -1019,7 +1019,7 @@ td.what { min-width: 10rem; }
     <div class="facts">
       <section><h3>What runs on your PC</h3><ul>
         <li>AI chats and embeddings from other members, answered by Shanidar’s own checksum-checked AI engine inside a sandbox: an <b>OS sandbox</b> that uses your full graphics card, or a VM sandbox. No network, none of your files, and the model is read-only. Your Ollama is for your own use only.</li>
-        <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access.</li>
+        <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access. They can use your NVIDIA graphics card, so their code reaches your graphics driver, which isn't a proven security boundary.</li>
         <li>Sandboxed code from agent tasks that don't use anyone's files. Other members' code runs only in the VM sandbox, and without your graphics card; never in the OS sandbox. Nothing is kept afterwards.</li>
         <li>Only public work. Private files, and agent tasks or plugin runs that use them, never come to volunteer PCs.</li></ul></section>
       <section><h3>What we can't see</h3><ul>
