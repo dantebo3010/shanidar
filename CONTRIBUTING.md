@@ -160,5 +160,6 @@ is licensed under the same terms ("inbound = outbound", as in section 5 of the l
 the right to submit it. There is no separate contributor license agreement (CLA) and no sign-off is required
 for now. If that changes, it will be announced in an issue first and will not apply retroactively.
 
-Contributing code or plugins does not make you an owner of the company that runs the public Shanidar service;
-open source and company ownership are separate things.
+The public Shanidar service is planned to be run by a community cooperative. Contributing code or plugins is
+welcome under Apache-2.0, but it does not by itself make you a member or owner of that cooperative; how people
+join it will be decided with the community and announced openly.
