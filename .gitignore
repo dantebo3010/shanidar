@@ -10,3 +10,6 @@ data/
 aruba-*
 *running-config*
 .ruff_cache/
+
+# Private founder brief and planning notes (kept locally, never published)
+CLAUDE.md
