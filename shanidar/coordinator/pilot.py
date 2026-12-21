@@ -52,6 +52,12 @@ DEFINITIONS = {
 }
 
 
+def has_ai_sandbox(caps: dict) -> bool:
+    """Can this PC answer other people's AI jobs: in the OS sandbox or the VM one (isolation_ai), or, for workers
+    from before isolation_ai existed, through the Docker sandbox engine."""
+    return caps.get("isolation_ai") in ("os-sandbox", "vm") or bool(caps.get("sandbox_engine"))
+
+
 def init(conn) -> None:
     conn.executescript(SCHEMA)
     for table, col in (("users", "pilot"), ("join_codes", "pilot")):
@@ -161,7 +167,7 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
     marks = ",".join("?" * len(ids)) or "NULL"
     online_hours = one(f"SELECT COUNT(*) FROM worker_hours WHERE worker_id IN ({marks}) AND hour >= ? AND hour < ?",
                        *ids, int(since // 3600), int(until // 3600) + 1)
-    with_sandbox = sum(1 for p in pcs if (json.loads(p["caps"] or "{}")).get("sandbox_engine"))
+    with_sandbox = sum(1 for p in pcs if has_ai_sandbox(json.loads(p["caps"] or "{}")))
 
     moved_sql = f"SELECT DISTINCT job_id FROM events WHERE kind = ? AND job_id IN (SELECT id {jobs_in})"
     moved = [r[0] for r in conn.execute(moved_sql, ("requeued", *uargs, *win))]

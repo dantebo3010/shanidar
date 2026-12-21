@@ -199,3 +199,15 @@ def test_online_hours_are_counted_once_per_hour(env):
 def test_since_accepts_dates():
     assert abs(pilot.parse_since("2026-12-01") - time.mktime((2026, 12, 1, 0, 0, 0, 0, 0, -1))) < 1
     assert pilot.parse_since("1797000000") == 1797000000.0
+
+
+@pytest.mark.parametrize("caps,expected", [
+    ({"isolation_ai": "os-sandbox", "ai_sandbox": {"kind": "os-sandbox", "models": ["gemma3:4b"]}}, True),
+    ({"isolation_ai": "vm", "sandbox_engine": {"backend": "cpu", "models": ["gemma3:4b"]}}, True),
+    ({"sandbox_engine": {"backend": "cpu", "models": ["gemma3:4b"]}}, True),       # a worker from before isolation_ai
+    ({"isolation_ai": "none"}, False),
+    ({"isolation": "vm"}, False),                                                   # a VM for code, but no AI sandbox
+    ({}, False),
+])
+def test_pcs_with_ai_sandbox_counts_both_kinds(caps, expected):
+    assert pilot.has_ai_sandbox(caps) is expected

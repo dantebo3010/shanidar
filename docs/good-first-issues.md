@@ -268,18 +268,20 @@ full GPU. GitHub's Mac runners prove Metal works *outside* the sandbox, but not 
 whether Metal is allowed under a custom sandbox profile.
 **How:** set up as in #19, then:
 ```bash
-uv run shanidar sandbox check         # the self-test: internet, loopback, your files, the model
-uv run shanidar worker status         # says whether the OS sandbox is on, and why not if it's off
+uv run shanidar sandbox check         # the self-test: internet, loopback, your files, the model (no need to join)
 SHANIDAR_LIVE_SANDBOX=1 uv run pytest -q tests/test_ossandbox.py
 ```
-**Done when:** you comment with your Mac model, macOS version, the output of the three commands, and the
+(`shanidar worker status` shows the same once your PC has joined a coordinator.) On Windows the test gives the
+sandbox's own identity read-only access to the Python and Shanidar folders. No admin rights are needed, and
+nothing else on your PC is opened to it.
+**Done when:** you comment with your Mac model, macOS version, the output of both commands, and the
 tokens/s of `gemma3:4b` with and without the sandbox if you can get both.
 
 ## 22. AMD on Windows: Vulkan inside the AppContainer sandbox
 **Difficulty:** easy (no code)
 **Why:** On Windows the OS sandbox is an AppContainer. NVIDIA (CUDA) works inside it; AMD through Vulkan has
 never been tried.
-**How:** set up as in #20, then run the same three commands as #21.
+**How:** set up as in #20, then run the same commands as #21.
 **Done when:** you comment with the GPU, driver version, the outputs, and whether the sandboxed engine used the
 GPU (tokens/s close to #20's number) or fell back to the CPU.
 
@@ -289,7 +291,7 @@ GPU (tokens/s close to #20's number) or fell back to the CPU.
 (`/dev/dri`). Ubuntu 24.04 and later block the unprivileged user namespaces it needs, so
 `shanidar worker status` should explain that. Please don't switch the protection off on your own PC to make
 it work; tell us what it says.
-**How:** `sudo apt install bubblewrap` (or your distro's package), set up as in #20, then the three commands
+**How:** `sudo apt install bubblewrap` (or your distro's package), set up as in #20, then the commands
 from #21.
 **Done when:** you comment with the distro and version, GPU, the outputs, and the tokens/s inside the sandbox.
 
