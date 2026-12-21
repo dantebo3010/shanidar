@@ -1,6 +1,8 @@
-# Good first issues (drafts)
+# Good first issues
 
-Drafts for the maintainers to review and then open on GitHub. Each one is real (nothing made up just to have an
+These are open on GitHub as issues #1–#25 with the same numbers: [good first issue](https://github.com/peshawa65/shanidar/labels/good%20first%20issue)
+and [hardware](https://github.com/peshawa65/shanidar/labels/hardware). Comment on the issue to take one; the issue is
+the current version, this file is the original list. Each one is real (nothing made up just to have an
 issue), small enough for a student in a few hours to a weekend, and says how to know it's done. Difficulty:
 **docs** (writing, no code), **easy** (a small, contained code change plus tests), **medium** (a feature across
 two or three files).
