@@ -62,6 +62,8 @@ A: This isn't in your documents.
 - **Scanned PDFs** (pictures of pages) have no text to read. Use a PDF with real text, or a text copy.
 - **Word and PowerPoint files** aren't read yet. Save them as PDF first.
 - Each question stands alone: it doesn't remember your previous question yet.
+- Finding the passages is exact (every one is compared), and runs beside everything else: other people's requests don't wait
+  for it. On the dev laptop it takes about 0.4 s for 5,000 passages.
 - Limits per person: 20 collections, 5,000 passages per collection, 20,000 in total. A typical 10-page document
   is about 20-40 passages.
 

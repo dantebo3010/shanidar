@@ -304,3 +304,76 @@ def test_cli_create_index_ask(env, capsys):
     cli.main(["knowledge", "ask", "Clinic", "When is the clinic closed?"], client=Admin())
     out = capsys.readouterr().out
     assert "Fridays" in out and "Sources:" in out and "meeting notes.md, Opening hours" in out
+
+
+# ---- fast, and never in other people's way ------------------------------------------------------------------------------
+
+def test_scores_are_the_same_as_the_plain_sum():
+    """vectors.scores can be replaced by a faster library: this is what it has to match."""
+    import array
+    import math
+    import random
+
+    from shanidar.coordinator import vectors
+    rng = random.Random(3)
+    vecs = [[rng.gauss(0, 1) for _ in range(96)] for _ in range(300)]
+    stored = [vectors.unit(v) for v in vecs]
+    assert all(abs(math.hypot(*array.array("f", b)) - 1) < 1e-6 for b in stored) and vectors.unit([0.0] * 4) == bytes(16)
+    q = array.array("f", stored[5])
+    plain = [sum(a * b for a, b in zip(q, array.array("f", b))) for b in stored]
+    got = list(vectors.scores(stored[5], iter(stored)))
+    assert max(abs(a - b) for a, b in zip(plain, got)) < 1e-9 and max(range(300), key=got.__getitem__) == 5
+    assert list(vectors.scores(stored[0], [stored[0], vectors.unit([1.0] * 95), b""]))[1:] == [None, None]       # another model's
+
+
+def test_search_returns_the_same_as_scoring_everything(env):
+    c, app, admin, _ = env
+    make_collection(c, app, admin)
+    import array
+    import asyncio
+
+    from shanidar.coordinator import vectors
+    conn, user = app.state.db.conn, user_of(app)
+    question = "how long to wash hands, and how hot is the autoclave?"
+    q = array.array("f", vectors.unit(bow(question)))
+    every = [(round(sum(a * b for a, b in zip(q, array.array("f", r["vec"]))), 3), -r["id"])
+             for r in conn.execute("SELECT id, vec FROM knowledge_chunks")]
+    want = [(s, -i) for s, i in sorted((h for h in every if h[0] >= 0.05), reverse=True)][:3]
+    hits = asyncio.run(knowledge.search(app, user, [1], question, top_k=3, min_score=0.05))
+    assert len(want) >= 2 and [(h["score"], h["chunk_id"]) for h in hits] == want
+    assert all(h["text"] and h["file"] for h in hits)
+    assert asyncio.run(knowledge.search(app, user, [1], question, top_k=3, min_score=0.999)) == []
+
+
+def test_other_requests_are_answered_while_a_search_runs(env, monkeypatch):
+    """The scoring is held open here until another request has been answered. In the event loop, that would never happen."""
+    import threading
+
+    from shanidar.coordinator import vectors
+    c, app, admin, _ = env
+    cid = make_collection(c, app, admin)[2]["id"]
+    started, go_on, real, answer = threading.Event(), threading.Event(), vectors.scores, {}
+
+    def slow(q, vecs):
+        started.set()
+        assert go_on.wait(20), "no other request was answered while the search ran"
+        return real(q, vecs)
+    monkeypatch.setattr(vectors, "scores", slow)
+    t = threading.Thread(target=lambda: answer.update(r=c.post(f"/knowledge/{cid}/ask", headers=admin,
+                                                               json={"question": "How long should I wash my hands?"})), daemon=True)
+    t.start()
+    assert started.wait(10)
+    assert c.get("/health").status_code == 200 and c.get("/me", headers=admin).status_code == 200
+    go_on.set()
+    t.join(20)
+    assert answer["r"].status_code == 200 and answer["r"].json()["found"]
+
+
+def test_reading_a_document_does_not_hold_up_others_either(env, monkeypatch):
+    import threading
+    c, app, admin, _ = env
+    here = []
+    real = knowledge.extract
+    monkeypatch.setattr(knowledge, "extract", lambda n, d: here.append(threading.current_thread().name) or real(n, d))
+    make_collection(c, app, admin)
+    assert here and all("asyncio" in n or "ThreadPool" in n for n in here), here            # a helper thread, not the event loop

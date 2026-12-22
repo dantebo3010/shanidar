@@ -15,12 +15,11 @@ collection carries the gateway's private flag, so it only runs on trusted comput
   POST   /knowledge/{id}/ask           {question, top_k?, model?}      answer + citations
   DELETE /knowledge/{id}
 """
-import array
 import asyncio
 import csv
+import heapq
 import io
 import json
-import math
 import os
 import re
 import time
@@ -28,7 +27,7 @@ import time
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from shanidar.coordinator import auth, files, gateway
+from shanidar.coordinator import auth, files, gateway, vectors
 from shanidar.coordinator.db import now, tx
 
 EMBED_MODEL = os.environ.get("SHANIDAR_KNOWLEDGE_EMBED_MODEL", "community/nomic-embed-text")
@@ -179,17 +178,6 @@ def chunk(sections: list[tuple[str, str]], size: int = CHUNK_CHARS, overlap: int
 
 
 # ---------- vectors ----------
-def pack(vec: list[float]) -> bytes:
-    n = math.sqrt(sum(x * x for x in vec)) or 1.0
-    return array.array("f", (x / n for x in vec)).tobytes()
-
-
-def unpack(blob: bytes) -> array.array:
-    a = array.array("f")
-    a.frombytes(blob)
-    return a
-
-
 def _prefix(model: str, kind: str) -> str:
     # nomic-embed-text was trained with task prefixes; other models get the text as it is
     return ("search_query: " if kind == "query" else "search_document: ") if "nomic" in model else ""
@@ -286,7 +274,7 @@ async def index(app, user: dict, cid: int) -> dict:
         for n, f in enumerate(todo, 1):
             status, note, pieces = "indexed", None, []
             try:
-                pieces = chunk(extract(f["name"], files._path(root, f).read_bytes()))
+                pieces = await asyncio.to_thread(lambda f=f: chunk(extract(f["name"], files._path(root, f).read_bytes())))
                 if not pieces:
                     status, note = "skipped", "no text in this file"
             except KnowledgeError as e:
@@ -301,11 +289,12 @@ async def index(app, user: dict, cid: int) -> dict:
                     status, note, pieces = "error", (f"over the limit ({MAX_CHUNKS:,} pieces per collection, "
                                                      f"{MAX_USER_CHUNKS:,} per person): not added"), []
             vecs = await embed(app, user, [t for _, t in pieces], "document", c["embed_model"]) if pieces else []
+            packed = await asyncio.to_thread(lambda vecs=vecs: [vectors.unit(v) for v in vecs])
             with tx(conn):
                 conn.execute("DELETE FROM knowledge_chunks WHERE collection_id = ? AND file_id = ?", (cid, f["id"]))
-                for i, ((loc, text), v) in enumerate(zip(pieces, vecs)):
+                for i, ((loc, text), v) in enumerate(zip(pieces, packed)):
                     conn.execute("INSERT INTO knowledge_chunks(collection_id, file_id, ord, loc, text, vec) "
-                                 "VALUES (?,?,?,?,?,?)", (cid, f["id"], i, loc, text, pack(v)))
+                                 "VALUES (?,?,?,?,?,?)", (cid, f["id"], i, loc, text, v))
                 conn.execute("INSERT OR REPLACE INTO knowledge_files(collection_id, file_id, name, sha256, chunks, "
                              "status, note, indexed_at) VALUES (?,?,?,?,?,?,?,?)",
                              (cid, f["id"], f["name"], f["sha256"], len(pieces), status, note, now()))
@@ -329,22 +318,35 @@ async def search(app, user: dict, cids: list[int], query: str, top_k: int = 5,
     by_model: dict[str, list[int]] = {}
     for c in cols:
         by_model.setdefault(c["embed_model"], []).append(c["id"])
-    hits = []
+    hits: list[tuple[float, int]] = []
     for model, ids in by_model.items():
-        q = unpack(pack((await embed(app, user, [query], "query", model))[0]))
-        marks = ",".join("?" * len(ids))
-        for r in conn.execute(f"SELECT k.id, k.collection_id, k.file_id, k.loc, k.text, k.vec, f.name FROM "
-                              f"knowledge_chunks k JOIN knowledge_files f ON f.collection_id = k.collection_id AND "
-                              f"f.file_id = k.file_id WHERE k.collection_id IN ({marks})", ids):
-            v = unpack(r["vec"])
-            if len(v) != len(q):
-                continue
-            score = sum(a * b for a, b in zip(q, v))
-            if score >= min_score:
-                hits.append({"score": round(score, 3), "collection_id": r["collection_id"], "file_id": r["file_id"],
-                             "file": r["name"], "loc": r["loc"] or "", "text": r["text"], "chunk_id": r["id"]})
-    hits.sort(key=lambda h: -h["score"])
-    return hits[:top_k]
+        q = vectors.unit((await embed(app, user, [query], "query", model))[0])
+        hits += await asyncio.to_thread(_closest, conn, ids, q, top_k, min_score)       # other requests go on meanwhile
+    hits.sort(key=lambda h: (-h[0], h[1]))
+    out = []
+    for score, chunk_id in hits[:top_k]:
+        r = conn.execute(f"SELECT k.collection_id, k.file_id, k.loc, k.text, f.name {FROM_CHUNKS} WHERE k.id = ?", (chunk_id,)).fetchone()
+        if r:                                             # not if it was deleted a moment ago
+            out.append({"score": score, "collection_id": r["collection_id"], "file_id": r["file_id"], "file": r["name"],
+                        "loc": r["loc"] or "", "text": r["text"], "chunk_id": chunk_id})
+    return out
+
+
+FROM_CHUNKS = ("FROM knowledge_chunks k JOIN knowledge_files f ON f.collection_id = k.collection_id AND f.file_id = k.file_id")
+
+
+def _closest(conn, ids: list[int], q: bytes, top_k: int, min_score: float) -> list[tuple[float, int]]:
+    """(score, chunk id) of the best chunks. Runs in a thread, on that thread's own database connection. Only the vectors are
+    read, a few at a time: a big collection is hundreds of MB."""
+    marks = ",".join("?" * len(ids))
+    seen: list[int] = []
+
+    def stored():
+        for r in conn.execute(f"SELECT k.id, k.vec {FROM_CHUNKS} WHERE k.collection_id IN ({marks})", ids):
+            seen.append(r["id"])
+            yield r["vec"]
+    good = ((round(score, 3), -seen[n]) for n, score in enumerate(vectors.scores(q, stored())) if score is not None and score >= min_score)
+    return [(score, -minus_id) for score, minus_id in heapq.nlargest(top_k, good)]
 
 
 SYSTEM = ("You answer questions using ONLY the numbered sources below, which come from the user's own documents. "
