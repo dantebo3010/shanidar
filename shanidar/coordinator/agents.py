@@ -340,7 +340,10 @@ async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id
             spec = {"image": plugins.SCRIPT_IMAGE, "command": plugins.script_command(agent_code(code), None), "cpus": 1,
                     "memory_mb": 512, "gpu": False}
             classification, req = sandbox_placement(run, spec)
-            job_id = jobs.create_job(conn, user, "batch", spec, req, classification, f"agent:{run['id']}")["id"]
+            try:
+                job_id = jobs.create_job(conn, user, "batch", spec, req, classification, f"agent:{run['id']}")["id"]
+            except HTTPException as e:               # e.g. this account may not use volunteers' computers: tell the agent
+                return json.dumps({"error": e.detail}), {}
             _update_step(conn, step_id, job_id=job_id)
         j = await _wait_job(app, job_id, stop)
         return _sandbox_result(j), {"job_id": job_id, "worker_id": j.get("worker_id")}
@@ -356,7 +359,10 @@ async def run_tool(app, run: dict, user: dict, tool_id: str, args: dict, step_id
             spec = {"image": plugins.SCRIPT_IMAGE, "command": plugins.script_command(v["body"], parsed),
                     "cpus": s.get("cpus", 1), "memory_mb": s.get("memory_mb", 512), "gpu": s.get("gpu", False)}
             classification, req = sandbox_placement(run, spec)
-            job = jobs.create_job(conn, user, "batch", spec, req, classification, f"plugin:{p['slug']}@v{v['version']}")
+            try:
+                job = jobs.create_job(conn, user, "batch", spec, req, classification, f"plugin:{p['slug']}@v{v['version']}")
+            except HTTPException as e:
+                return json.dumps({"error": e.detail}), {}
             with tx(conn):
                 conn.execute("INSERT INTO plugin_runs(job_id, plugin_id, version, user_id, created_at)"
                              " VALUES (?,?,?,?,?)", (job["id"], p["id"], v["version"], user["id"], now()))

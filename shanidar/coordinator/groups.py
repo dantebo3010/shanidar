@@ -16,7 +16,7 @@ import json
 import statistics
 
 from shanidar import config
-from shanidar.coordinator import jobs
+from shanidar.coordinator import access, jobs
 from shanidar.coordinator.db import TERMINAL, log_event, now, row, tx
 
 MAX_PIECES = 200
@@ -54,6 +54,8 @@ def check_reducer(reduce: str) -> None:
 
 def create(conn, user: dict, name: str, base: dict, param_sets: list[dict], reduce: str,
            classification: str = "public") -> dict:
+    access.refuse_if_only_volunteers(conn, user, {"type": "batch", "spec": base, "requirements": jobs.batch_requirements(base),
+                                                  "classification": classification, "user_id": user["id"]})
     t = now()
     with tx(conn):
         cur = conn.execute(

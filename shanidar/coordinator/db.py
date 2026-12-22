@@ -132,7 +132,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ledger_one_unhold_per_job
 
 # Columns added after the first release; added in place so existing data survives.
 ADDED_COLUMNS = {
-    "users": {"password_hash": "TEXT"},
+    "users": {"password_hash": "TEXT",
+              "mark": "TEXT"},                     # student | researcher | NULL: set by the host only (access.py)
     "workers": {"verified_ok": "INTEGER NOT NULL DEFAULT 0", "verified_bad": "INTEGER NOT NULL DEFAULT 0"},
     "jobs": {"verifies_job_id": "INTEGER REFERENCES jobs(id)",
              "verification": "TEXT",            # on a volunteer's job: pending | passed | failed

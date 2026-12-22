@@ -272,7 +272,13 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     ads = ad.add_subparsers(dest="admcmd", required=True)
     inv = ads.add_parser("invite", help="N one-time sign-up codes that tag new accounts with a pilot name")
     inv.add_argument("--count", type=int, required=True); inv.add_argument("--pilot", required=True)
+    inv.add_argument("--for", dest="mark", choices=["student", "researcher"], help="mark the new accounts, so they may use other "
+                                                                                   "volunteers' computers (your word, not proof)")
     inv.add_argument("--note"); inv.add_argument("--days", type=float, default=30, help="valid for (default 30)")
+    ads.add_parser("users", help="every account, and whether it is marked as student or researcher")
+    mk = ads.add_parser("mark", help="say that an account belongs to a student or researcher (or take it back)")
+    mk.add_argument("name"); mk.add_argument("mark", choices=["student", "researcher", "none"])
+    ads.add_parser("marks", help="who set which mark, and when")
     jc = ads.add_parser("join-code", help="a code for volunteer PCs to join (optionally counted in a pilot)")
     jc.add_argument("--uses", type=int, default=1); jc.add_argument("--pilot"); jc.add_argument("--note")
     jc.add_argument("--hours", type=float, default=72)
@@ -456,14 +462,35 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
 
     if a.cmd == "admin":
         if a.admcmd == "invite":
-            r = call("POST", "/admin/invites", json={"count": a.count, "pilot": a.pilot, "note": a.note,
+            r = call("POST", "/admin/invites", json={"count": a.count, "pilot": a.pilot, "note": a.note, "mark": a.mark,
                                                     "expires_in_days": a.days})
             print(f"{len(r['codes'])} invite code(s) for pilot '{r['pilot']}' (each works once; shown only now):")
             print("\n".join(f"{c}   {a.url.rstrip('/')}/?invite={c}" for c in r["codes"]))
             print("\nSend each person their own link: it opens sign-up with the code filled in.")
+            print(f"These accounts will be marked as {a.mark}: they may use other volunteers' computers." if a.mark else
+                  "These accounts get no mark, so they can use their own PC, their own keys and your trusted computers, but not other "
+                  "volunteers' computers. To allow that: --for student or --for researcher, or later: shanidar admin mark NAME student")
             if "127.0.0.1" in a.url or "localhost" in a.url:
                 print("These links only open on this PC. Put the address members use in place of "
                       f"{a.url.rstrip('/')} (see docs/pilot.md).")
+        elif a.admcmd == "users":
+            r = call("GET", "/admin/users")
+            print("Other volunteers' computers work for: " + ("everyone (SHANIDAR_VOLUNTEERS_FOR=everyone)" if r["rule"] is None else
+                                                              " and ".join(f"{x}s" for x in r["rule"])))
+            for u in r["users"]:
+                print(f"{u['id']:>4}  {u['name']:<24} {u['mark'] or 'no mark':<12} {u['pcs']} PC(s)" + (f"  pilot: {u['pilot']}" if u["pilot"] else "")
+                      + ("  (admin)" if u["is_admin"] else ""))
+        elif a.admcmd == "mark":
+            who = [u for u in call("GET", "/admin/users")["users"] if u["name"].lower() == a.name.lower()]
+            if not who:
+                sys.exit(f"there is no account named {a.name!r} (shanidar admin users lists them)")
+            u = call("POST", f"/admin/users/{who[0]['id']}/mark", json={"mark": None if a.mark == "none" else a.mark})
+            print(f"{u['name']}: {u['mark'] or 'no mark'}. " + ("They may now use other volunteers' computers." if u["mark"] else
+                  "They can use their own PC, their own keys and your trusted computers."))
+        elif a.admcmd == "marks":
+            from datetime import datetime
+            for e in call("GET", "/admin/marks/history"):
+                print(f"{datetime.fromtimestamp(e['at']):%Y-%m-%d %H:%M}  {'invites: ' if e['kind'] == 'invites_created' else ''}{e['detail']}")
         elif a.admcmd == "join-code":
             r = call("POST", "/admin/join-codes", json={"uses": a.uses, "pilot": a.pilot, "note": a.note,
                                                        "expires_in_hours": a.hours})

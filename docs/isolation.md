@@ -113,6 +113,9 @@ A PC also reports, separately, how it can answer other people's AI jobs: `isolat
 
 ## Which work goes where
 
+On top of this table: volunteers' PCs only work for accounts the host marked as student or researcher, and a PC set to
+`only_my_jobs` only for its owner ([pilot.md](pilot.md#who-may-use-volunteers-pcs)).
+
 | Work | Trusted PCs, or your own PC | Volunteers' PCs |
 | --- | --- | --- |
 | Anything that uses your **Files** or **Knowledge** (agent runs with Files, their model calls and code) | yes | **never** |

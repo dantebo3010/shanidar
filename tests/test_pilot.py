@@ -129,7 +129,7 @@ def test_stats_for_a_pilot(env):
     assert s["ai"]["chats_answered"] == 1 and s["ai"]["agent_runs"] == 1 and s["ai"]["agent_runs_succeeded"] == 1
     assert s["ai"]["where"] == {"local": 1, "community": 2, "provider": 1}
     assert s["ai"]["where_percent"] == {"local": 25.0, "community": 50.0, "provider": 25.0}
-    assert s["volunteers"] == {"pcs": 1, "pcs_joined": 1, "pcs_online_now": 1, "pcs_with_ai_sandbox": 1,
+    assert s["volunteers"] == {"pcs": 1, "pcs_joined": 1, "pcs_online_now": 1, "pcs_with_ai_sandbox": 1, "pcs_only_for_their_owner": 0,
                                "online_hours": 2}
     r = s["reliability"]
     assert r["jobs_moved_after_pc_failure"] == 1 and r["of_which_succeeded"] == 1

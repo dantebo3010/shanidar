@@ -22,6 +22,9 @@ on the public internet.
 - [ ] At least one trusted PC with a model is online (usually the host's own), so the first chat always works.
 - [ ] Do one whole sign-up and one whole PC join yourself, with a spare invite and code.
 
+- [ ] Mark your own account, or you can't use the volunteers' PCs either: `shanidar admin mark admin student` (or
+      `researcher`). See "Who may use volunteers' PCs" below.
+
 **Just before**
 - [ ] **Back up:** `shanidar backup --keep 7`, and copy the file to a second disk. It contains secrets
       ([backup.md](backup.md)). Repeat every day of the pilot.
@@ -31,7 +34,7 @@ on the public internet.
 
 ```
 $env:SHANIDAR_URL = "https://<machine>.<tailnet>.ts.net"       # in PowerShell; your admin key in SHANIDAR_API_KEY
-shanidar admin invite --count 5 --pilot "Club pilot"           # one personal sign-up link each (shown once)
+shanidar admin invite --count 5 --pilot "Club pilot" --for student    # one personal sign-up link each (shown once)
 shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for their PCs
 ```
 
@@ -87,6 +90,27 @@ shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for th
 > **Something wrong?** Run `.\shanidar worker status` in that folder and send your host what it says. The full guide
 > is at `<ADDRESS>/install/guide.md`.
 
+## Who may use volunteers' PCs
+
+For now, computers that members share only work for **students and researchers**. You, the host, say who that is:
+
+```
+shanidar admin invite --count 5 --pilot "Club pilot" --for student     # the new accounts are marked from the start
+shanidar admin mark sara researcher                                    # or mark an account later; "none" takes it back
+shanidar admin users                                                   # everyone, and their mark
+shanidar admin marks                                                   # who set which mark, and when
+```
+
+- **A mark is your word, not proof.** Shanidar doesn't check anyone's student card. If you tell volunteers that their PCs help
+  students and researchers, it is true only as far as your marks are.
+- **Without a mark**, a member still has their own PC, their own API keys and your trusted computers. Only other volunteers'
+  computers are closed to them, for every kind of work, and they are told so in one sentence.
+- Accounts from before this rule, your own, and accounts the installer makes for a new PC start **without** a mark.
+- To switch the rule off for the whole group, start the coordinator with `SHANIDAR_VOLUNTEERS_FOR=everyone`.
+
+**"Only my jobs."** A member can use their own PC in the group without sharing it: `"only_my_jobs": true` in the PC's
+`limits.json`. Then it works for nobody else, on a trusted PC too, and the Computers page and the numbers don't count it as shared.
+
 ## Codes and accounts
 
 - **People** sign up with their link or code (or `POST /auth/signup` with `"invite"`). Their account is tagged with
@@ -107,6 +131,7 @@ They're **counts only**: no message text, no prompts, no names, no per-person ro
 | AI requests | chat requests in the window (agent runs' model calls included) plus requests to outside providers |
 | where | local = the person's own PC, community = other people's PCs, provider = their own key with an outside AI company |
 | volunteer PCs / joined / online now / with the AI sandbox | PCs not run by the platform (in a pilot: joined with its codes) |
+| PCs only for their owner | of those volunteer PCs, the ones set to "only my jobs": they help nobody else |
 | online-hours | clock hours in which a volunteer PC sent at least one heartbeat. It means "available", not "busy" |
 | jobs moved after a PC failure | jobs put back in the queue because their PC failed or vanished, then run elsewhere; and how many then succeeded |
 | handed back by owners | jobs a PC's owner took back (pause), and how many another PC finished |

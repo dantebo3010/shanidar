@@ -3,6 +3,7 @@
 Step 1 (hard filter): can this worker technically and safely run this job at all?
 Step 2 (rank): among feasible idle workers, who should get it first?
 """
+from shanidar import config
 
 
 def model_key(name: str) -> str:
@@ -46,8 +47,23 @@ def can_answer(job_type: str, model: str, caps: dict, trusted: bool, own_pc: boo
     return caps.get("isolation") == "vm" and model_key(model) in {model_key(m) for m in sb.get("models") or []}
 
 
+def open_to(worker: dict, caps: dict, user_id: int | None, may_use_volunteers: bool) -> tuple[bool, str]:
+    """Whose work may this PC do at all? Its owner's always. "Only my jobs" shuts everyone else out, on trusted PCs too. A
+    volunteer's PC works only for accounts that may use volunteers' computers (access.py); trusted ones for everyone."""
+    if user_id is not None and user_id == worker.get("owner_user_id"):
+        return True, "ok"
+    if (caps or {}).get("only_my_jobs"):
+        return False, "its owner keeps this PC for their own jobs"
+    if not worker.get("trusted") and config.VOLUNTEERS_FOR is not None and not may_use_volunteers:
+        return False, "volunteers' computers only work for accounts marked as student or researcher"
+    return True, "ok"
+
+
 def owners_job(job: dict, worker: dict) -> bool:
-    return job.get("user_id") is not None and job.get("user_id") == worker.get("owner_user_id")
+    """Asked for by this PC's owner. A verification re-run isn't: it runs under the host's account, but checks someone
+    else's work."""
+    return (job.get("user_id") is not None and job.get("user_id") == worker.get("owner_user_id")
+            and not job.get("verifies_job_id"))
 
 
 def feasible(job: dict, worker: dict) -> tuple[bool, str]:
@@ -62,6 +78,9 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
             return False, "its owner is using this PC (only the owner's jobs)"
     elif worker.get("state") != "online":
         return False, f"worker is {worker.get('state')}"
+    ok, why = open_to(worker, caps, None if job.get("verifies_job_id") else job.get("user_id"), job.get("may_use_volunteers") is True)
+    if not ok:                                     # may_use_volunteers comes from the database at this moment (leases.try_grant)
+        return False, why
     if job["type"] not in caps.get("job_types", []):
         return False, f"worker does not run '{job['type']}' jobs"
     if req.get("owner_only") is not None and req["owner_only"] != worker.get("owner_user_id"):

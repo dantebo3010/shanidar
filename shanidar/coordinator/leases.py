@@ -4,7 +4,7 @@ All functions take `t` (current time) so tests can control the clock."""
 import json
 
 from shanidar import config
-from shanidar.coordinator import ledger, scheduler, verify
+from shanidar.coordinator import access, ledger, scheduler, verify
 from shanidar.coordinator.db import log_event, row, tx
 
 IDLE_POLL_WINDOW_S = 3.0  # a worker that polled this recently and holds no lease counts as idle
@@ -26,9 +26,13 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
                 (me["id"], t - IDLE_POLL_WINDOW_S),
             )
         ]
+        may: dict = {}
         online_others = None  # loaded only if a job this worker previously failed comes up
         for jr in conn.execute("SELECT * FROM jobs WHERE state = 'queued' ORDER BY queued_at, id LIMIT 100"):
             job = row(jr)
+            if job["user_id"] not in may:
+                may[job["user_id"]] = access.may_use_volunteers(conn, job["user_id"])
+            job["may_use_volunteers"] = may[job["user_id"]]
             if not scheduler.should_take(job, me, idle, t - job["queued_at"], config.PREFER_WINDOW_S):
                 continue
             if me["id"] in (job["requirements"] or {}).get("avoid_workers", []):
@@ -46,6 +50,7 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
                 (job["id"], me["id"], t, t + config.LEASE_TTL_S),
             )
             log_event(conn, "leased", job["id"], me["id"], f"attempt {job['attempts'] + 1}")
+            job.pop("may_use_volunteers")
             job.update(state="leased", attempts=job["attempts"] + 1, worker_id=me["id"], lease_id=cur.lastrowid,
                        owner_job=scheduler.owners_job(job, me))  # the worker's own owner submitted it
             return job

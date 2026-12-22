@@ -11,12 +11,14 @@ import json
 import secrets
 import time
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from shanidar.coordinator import auth, onboarding
-from shanidar.coordinator.db import now, tx
+from shanidar import config
+from shanidar.coordinator import access, auth, onboarding
+from shanidar.coordinator.db import log_event, now, tx
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pilot_invites (
@@ -63,6 +65,7 @@ def init(conn) -> None:
     from shanidar.coordinator.db import add_column
     for table, col in (("users", "pilot"), ("join_codes", "pilot")):
         add_column(conn, table, col, "TEXT")
+    add_column(conn, "pilot_invites", "mark", "TEXT")
 
 
 def _ready(state) -> None:
@@ -77,6 +80,10 @@ def record_online(conn, worker_id: int, t: float) -> None:
     conn.execute("INSERT OR IGNORE INTO worker_hours(worker_id, hour) VALUES (?, ?)", (worker_id, int(t // 3600)))
 
 
+class SetMark(BaseModel):
+    mark: Literal["student", "researcher"] | None
+
+
 def redeem(conn, code: str, user_id: int) -> str:
     """Use an invite for a new account (inside the sign-up transaction). Returns the pilot name."""
     r = conn.execute("SELECT * FROM pilot_invites WHERE code_hash = ?",
@@ -85,6 +92,9 @@ def redeem(conn, code: str, user_id: int) -> str:
         raise HTTPException(403, "this invite code is not valid (wrong, expired or already used)")
     conn.execute("UPDATE pilot_invites SET used_by = ?, used_at = ? WHERE id = ?", (user_id, now(), r["id"]))
     conn.execute("UPDATE users SET pilot = ? WHERE id = ?", (r["pilot"], user_id))
+    if r["mark"]:
+        host = conn.execute("SELECT name FROM users WHERE id = ?", (r["created_by"],)).fetchone()
+        access.set_mark(conn, user_id, r["mark"], f"{host['name']} (through invite {r['id']})")
     return r["pilot"]
 
 
@@ -97,6 +107,7 @@ def invite_valid(conn, code: str) -> bool:
 class NewInvites(BaseModel):
     count: int = Field(ge=1, le=500)
     pilot: str = Field(min_length=1, max_length=60, pattern=r"^[\w .\-]+$")
+    mark: Literal["student", "researcher"] | None = Field(None, description="the accounts made with these codes get this mark")
     note: str | None = Field(None, max_length=200)
     expires_in_days: float = Field(30, gt=0, le=365)
 
@@ -167,7 +178,8 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
     marks = ",".join("?" * len(ids)) or "NULL"
     online_hours = one(f"SELECT COUNT(*) FROM worker_hours WHERE worker_id IN ({marks}) AND hour >= ? AND hour < ?",
                        *ids, int(since // 3600), int(until // 3600) + 1)
-    with_sandbox = sum(1 for p in pcs if has_ai_sandbox(json.loads(p["caps"] or "{}")))
+    with_sandbox = sum(1 for p in pcs if has_ai_sandbox(c := json.loads(p["caps"] or "{}")) and not c.get("only_my_jobs"))
+    only_owner = sum(1 for p in pcs if json.loads(p["caps"] or "{}").get("only_my_jobs"))
 
     moved_sql = f"SELECT DISTINCT job_id FROM events WHERE kind = ? AND job_id IN (SELECT id {jobs_in})"
     moved = [r[0] for r in conn.execute(moved_sql, ("requeued", *uargs, *win))]
@@ -192,7 +204,7 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
                "where_percent": {"local": pct(local), "community": pct(community), "provider": pct(provider)}},
         "volunteers": {"pcs": len(pcs), "pcs_joined": sum(1 for p in pcs if since <= p["created_at"] < until),
                        "pcs_online_now": sum(1 for p in pcs if p["state"] in ("online", "low_memory", "in_use")),
-                       "pcs_with_ai_sandbox": with_sandbox, "online_hours": online_hours},
+                       "pcs_with_ai_sandbox": with_sandbox, "pcs_only_for_their_owner": only_owner, "online_hours": online_hours},
         "reliability": {"jobs": one(f"SELECT COUNT(*) {jobs_in}", *uargs, *win),
                         "jobs_moved_after_pc_failure": len(moved), "of_which_succeeded": done(moved),
                         "jobs_handed_back_by_owner": len(handed), "of_which_succeeded_elsewhere": done(handed)},
@@ -216,11 +228,13 @@ def register(app: FastAPI) -> None:
         with tx(conn):
             for _ in range(body.count):
                 code = onboarding.new_code()
-                conn.execute("INSERT INTO pilot_invites(code_hash, pilot, note, created_by, created_at, expires_at)"
-                             " VALUES (?,?,?,?,?,?)", (auth.hash_token(code), body.pilot.strip(), body.note, user["id"],
-                                                       t, t + body.expires_in_days * 86400))
+                conn.execute("INSERT INTO pilot_invites(code_hash, pilot, note, created_by, created_at, expires_at, mark)"
+                             " VALUES (?,?,?,?,?,?,?)", (auth.hash_token(code), body.pilot.strip(), body.note, user["id"],
+                                                         t, t + body.expires_in_days * 86400, body.mark))
                 codes.append(code)
-        return {"pilot": body.pilot.strip(), "codes": codes, "expires_at": t + body.expires_in_days * 86400,
+            log_event(conn, "invites_created", None, None, f"{body.count} for pilot '{body.pilot.strip()}', "
+                      f"mark: {body.mark or 'none'}, by {user['name']}")
+        return {"pilot": body.pilot.strip(), "mark": body.mark, "codes": codes, "expires_at": t + body.expires_in_days * 86400,
                 "shown_once": True}
 
     @app.get("/admin/invites")
@@ -230,6 +244,26 @@ def register(app: FastAPI) -> None:
             "SELECT pilot, COUNT(*) AS made, COUNT(used_by) AS used, "
             "SUM(CASE WHEN used_by IS NULL AND expires_at > ? THEN 1 ELSE 0 END) AS open "
             "FROM pilot_invites GROUP BY pilot ORDER BY MAX(created_at) DESC", (t,))]
+
+    @app.get("/admin/users")
+    def users(user=Depends(admin), conn=Depends(db)):
+        """Every account and its mark. `rule`: who may use volunteers' computers now (null: everyone)."""
+        return {"rule": sorted(config.VOLUNTEERS_FOR) if config.VOLUNTEERS_FOR is not None else None, "users": [dict(r) for r in conn.execute(
+            "SELECT id, name, mark, pilot, is_admin, created_at, (SELECT COUNT(*) FROM workers w WHERE w.owner_user_id = u.id "
+            "AND w.state != 'left') AS pcs FROM users u ORDER BY id")]}
+
+    @app.post("/admin/users/{user_id}/mark")
+    def mark(user_id: int, body: SetMark, user=Depends(admin), conn=Depends(db)):
+        with tx(conn):
+            if conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
+                raise HTTPException(404, "no such account")
+            access.set_mark(conn, user_id, body.mark, user["name"])
+        return dict(conn.execute("SELECT id, name, mark FROM users WHERE id = ?", (user_id,)).fetchone())
+
+    @app.get("/admin/marks/history")
+    def mark_history(user=Depends(admin), conn=Depends(db), limit: int = 100):
+        return [dict(r) for r in conn.execute("SELECT at, kind, detail FROM events WHERE kind IN ('mark_set', 'invites_created') "
+                                              "ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 1000),))]
 
     @app.get("/admin/stats")
     def get_stats(since: str | None = None, pilot: str | None = None, include_admin: bool = False,

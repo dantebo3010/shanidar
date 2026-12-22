@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import anthropic_api, auth, groups, jobs, providers, scheduler
+from shanidar.coordinator import access, anthropic_api, auth, groups, jobs, providers, scheduler
 from shanidar.coordinator.db import now, row, tx
 
 # Generation options passed through to Ollama on local/community routes (OpenAI name -> Ollama name).
@@ -111,15 +111,25 @@ def serving(user_id: int | None, private: bool = False) -> tuple[str, tuple]:
 
 
 def community_has_model(conn, model: str, job_type: str = "chat", user_id: int | None = None,
-                        private: bool = False) -> bool:
+                        private: bool = False, ignore_rule: bool = False) -> bool:
+    """ignore_rule: would it be there if this account could use volunteers' computers? Only to explain a refusal."""
     cond, args = serving(user_id, private)
+    may = ignore_rule or access.may_use_volunteers(conn, user_id)
     for r in conn.execute(f"SELECT caps, trusted, owner_user_id FROM workers WHERE {cond}", args):
         caps = json.loads(r["caps"])
         own = user_id is not None and r["owner_user_id"] == user_id
         # the same rule the scheduler applies, so a request is never queued for a PC that may not take it
+        if not scheduler.open_to(dict(r), caps, user_id, may)[0]:
+            continue
         if job_type in caps.get("job_types", []) and scheduler.can_answer(job_type, model, caps, bool(r["trusted"]), own):
             return True
     return False
+
+
+def only_volunteers_have(conn, model: str, job_type: str, user_id: int) -> bool:
+    """True if this model is there, but only on volunteers' computers that this account may not use."""
+    return (not community_has_model(conn, model, job_type, user_id)
+            and community_has_model(conn, model, job_type, user_id, ignore_rule=True))
 
 
 LOW_MEMORY_WARNING = "your PC is low on memory; this may be slow"
@@ -377,8 +387,11 @@ def register(app: FastAPI) -> None:
     async def models(request: Request, user=Depends(auth.current_user)):
         conn, out = request.app.state.db.conn, []
         cond, args = serving(user["id"])
+        may = access.may_use_volunteers(conn, user["id"])
         for r in conn.execute(f"SELECT owner_user_id, trusted, caps FROM workers WHERE {cond}", args):
             caps, own = json.loads(r["caps"]), r["owner_user_id"] == user["id"]
+            if not scheduler.open_to(dict(r), caps, user["id"], may)[0]:
+                continue
             if "chat" not in caps.get("job_types", []):
                 continue
             for m in caps.get("models", []):
@@ -499,6 +512,8 @@ def register(app: FastAPI) -> None:
                 check_free_embed_quota(conn, user)
             except HTTPException as e:
                 return _oai_error(429, e.detail, "rate_limit_exceeded")
+            if not private and only_volunteers_have(conn, r.model, "embed", user["id"]):
+                return _oai_error(403, access.REFUSAL, "not_marked")
             if not community_has_model(conn, r.model, "embed", user["id"], private=private):
                 return _oai_error(404, f"no online {'trusted ' if private else 'community '}worker has '{r.model}' "
                                        "right now" + (" (this request may contain your files, so it stays on trusted "
@@ -626,6 +641,10 @@ def register(app: FastAPI) -> None:
                 return _oai_error(404, f"no trusted computer has '{r.model}' right now. This request may contain "
                                        "your files, so it only runs on trusted computers or your own PC.",
                                   "model_not_found")
+            if only_volunteers_have(conn, r.model, "chat", user["id"]):
+                if can_skip:
+                    return Skip(f"only volunteers' computers have {r.model}, and they work for students and researchers for now")
+                return _oai_error(403, access.REFUSAL, "not_marked")
             if not community_has_model(conn, r.model, "chat", user["id"]):
                 if can_skip:
                     return Skip(f"no online community worker has {r.model}")
@@ -643,9 +662,11 @@ def register(app: FastAPI) -> None:
         if n_images:
             # only machines whose copy of this model reports Ollama's "vision" capability may take the job
             cond, args = serving(user["id"], private)
-            q = f"SELECT caps FROM workers WHERE {cond}" + (" AND owner_user_id = ?" if r.kind == providers.LOCAL else "")
+            may = access.may_use_volunteers(conn, user["id"])
+            q = f"SELECT caps, trusted, owner_user_id FROM workers WHERE {cond}" + (" AND owner_user_id = ?" if r.kind == providers.LOCAL else "")
             args = args + ((user["id"],) if r.kind == providers.LOCAL else ())
-            caps_list = [json.loads(w["caps"]) for w in conn.execute(q, args)]
+            caps_list = [json.loads(w["caps"]) for w in conn.execute(q, args)
+                         if scheduler.open_to(dict(w), json.loads(w["caps"]), user["id"], may)[0]]
             if not any("chat" in cp.get("job_types", []) and scheduler.model_can(cp, r.model, "vision")
                        for cp in caps_list):
                 if can_skip:

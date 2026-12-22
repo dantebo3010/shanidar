@@ -16,7 +16,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
-from shanidar.coordinator import scheduler
+from shanidar.coordinator import access, scheduler
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -247,7 +247,8 @@ def _routes(app: FastAPI) -> None:
 
     @app.get("/me")
     def me(request: Request, user=Depends(auth.current_user), conn=Depends(db)):
-        return {"id": user["id"], "name": user["name"], "is_admin": bool(user["is_admin"]),
+        return {"id": user["id"], "name": user["name"], "is_admin": bool(user["is_admin"]), "mark": user["mark"],
+                "may_use_volunteers": access.may_use_volunteers(conn, user["id"]),
                 "balance": ledger.balance(conn, user["id"]),
                 "free_chats": {"used_24h": _chats_today(conn, user["id"]),
                                "limit": None if user["is_admin"] else config.FREE_CHATS_PER_DAY},
@@ -357,10 +358,13 @@ def _routes(app: FastAPI) -> None:
     # ----- read-only views -----
     @app.get("/workers")
     def list_workers(user=Depends(auth.current_user), conn=Depends(db)):
-        out = []
+        """`shares`: does this PC work for anyone but its owner? `for_you`: may YOUR jobs run on it?"""
+        out, may = [], access.may_use_volunteers(conn, user["id"])
         for r in conn.execute("SELECT * FROM workers ORDER BY id"):
             w = row(r)
             w.pop("token_hash")
+            w["shares"] = not (w["caps"] or {}).get("only_my_jobs")
+            w["for_you"] = scheduler.open_to(w, w["caps"], user["id"], may)[0]
             w["busy"] = conn.execute(
                 "SELECT job_id FROM leases WHERE worker_id = ? AND status = 'active'", (w["id"],)).fetchone() is not None
             out.append(w)

@@ -429,7 +429,7 @@ def test_others_get_them_only_if_the_owner_shares(outside, monkeypatch):
         probe.runner_caps(c)
         probe.ai_sandbox_caps(c)
         return c
-    w = types.SimpleNamespace(auto_reason=None)
+    w = types.SimpleNamespace(auto_reason=None, limits=limits.Limits)
     job = {"type": "chat", "spec": {"model": outside}}
     private = caps()
     assert private["models"] == private["private_models"] == [outside] and private["isolation_ai"] == "none"

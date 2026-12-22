@@ -76,6 +76,7 @@ text editor; changes apply within seconds, with no restart needed:
   "hours": "22:00-07:00",
   "min_free_ram_mb": 1500,
   "share_while_in_use": false,
+  "only_my_jobs": false,
   "manage_models_from_group": false
 }
 ```
@@ -88,6 +89,7 @@ text editor; changes apply within seconds, with no restart needed:
 | `hours` | Only take new work in this time window (your local time; may cross midnight). `null` = any time. |
 | `min_free_ram_mb` | Don't start other people's AI jobs when less free memory than this is left. |
 | `share_while_in_use` | `true` = keep helping others while you use the keyboard or mouse. |
+| `only_my_jobs` | `true` = this PC works for you alone. You can use its models from the group's web page, and nobody else can. |
 | `manage_models_from_group` | `true` = you can look up, download, share and remove this PC's models from the group's web page. See below. |
 
 If you make a typo, that one setting is ignored and `shanidar worker status` tells you which one.
@@ -107,6 +109,11 @@ Open a terminal in the install folder and type them with `.\` (Windows) or `./` 
 **To stop for now:** close the start-worker window (or press Ctrl+C). **To uninstall completely:** run
 `shanidar worker leave`, then delete the install folder and the folder `.shanidar` in your user folder (your AI models
 are there, several GB; keep it if you still want to use them yourself).
+
+## Who your PC works for
+
+For now, only members the host of your group has marked as **students or researchers**, and you yourself. The mark is the host's
+word; Shanidar doesn't check it. If you don't want to share at all, set `only_my_jobs` to `true`.
 
 ## What runs on your PC
 

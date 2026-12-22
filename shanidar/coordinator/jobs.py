@@ -5,6 +5,7 @@ import json
 from fastapi import HTTPException
 
 from shanidar import config
+from shanidar.coordinator import access
 from shanidar.coordinator.db import log_event, now, row, tx
 
 
@@ -16,6 +17,8 @@ def batch_requirements(spec: dict) -> dict:
 
 def create_job(conn, user: dict, type_: str, spec: dict, requirements: dict, classification: str,
                name: str | None = None) -> dict:
+    access.refuse_if_only_volunteers(conn, user, {"type": type_, "spec": spec, "requirements": requirements,
+                                                  "classification": classification, "user_id": user["id"]})
     t = now()
     with tx(conn):
         cur = conn.execute(

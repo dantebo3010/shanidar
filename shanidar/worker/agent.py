@@ -346,6 +346,8 @@ class Worker:
 
     def not_for_others(self, job: dict) -> str | None:
         """This PC's own check of what the coordinator also checks: why someone else's job may not run here."""
+        if self.limits().only_my_jobs:                            # also on a trusted PC
+            return "the PC's owner keeps it for their own jobs"
         if self.auto_reason:                                      # the owner came back during the long poll
             return "the PC's owner is using it"
         if job["type"] in MODEL_JOB_TYPES:

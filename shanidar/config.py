@@ -29,6 +29,11 @@ FREE_EMBEDS_PER_DAY = int(os.environ.get("SHANIDAR_FREE_EMBEDS", "0") or 0)
 # Anyone who can reach the coordinator (i.e. your tailnet) may create an account.
 OPEN_SIGNUP = os.environ.get("SHANIDAR_OPEN_SIGNUP", "1") == "1"
 
+# Who may use OTHER volunteers' computers: accounts the host marked as one of these. "everyone" switches the rule off.
+# (coordinator/access.py)
+_FOR = {w.strip().rstrip("s") for w in os.environ.get("SHANIDAR_VOLUNTEERS_FOR", "students,researchers").lower().split(",")}
+VOLUNTEERS_FOR: frozenset[str] | None = None if "everyone" in _FOR else frozenset(_FOR & {"student", "researcher"})
+
 DEFAULT_CHAT_MODEL =os.environ.get("SHANIDAR_CHAT_MODEL", "gemma3:4b")
 
 # PLACEHOLDER reward rates (credits per work unit). NOT final economics — see CLAUDE.md §3.

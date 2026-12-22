@@ -11,6 +11,9 @@ def _isolated_runner_store(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(store, "HOME", tmp_path_factory.mktemp("runner-home"))
     # tests install small fake files under real and made-up names; tests/test_sources.py uses the real rule
     monkeypatch.setattr(store, "is_pinned", lambda meta: True)
+    # and they use unmarked accounts freely; tests/test_access.py uses the real rule
+    from shanidar import config
+    monkeypatch.setattr(config, "VOLUNTEERS_FOR", None)
     monkeypatch.setattr(engine, "_ENGINE", None)
     monkeypatch.setattr(os_engine, "_ENGINE", None)
     # the real OS-sandbox self-test changes folder permissions: tests opt in explicitly (tests/test_ossandbox.py)
