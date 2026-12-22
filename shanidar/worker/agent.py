@@ -6,6 +6,7 @@ Pause:      uv run shanidar worker pause   (stops taking new jobs; batch jobs ch
 Auto-pause: add --auto-pause to yield whenever the owner uses keyboard/mouse or another program uses the GPU
 """
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -53,6 +54,12 @@ def remove_workdir(d: Path, tries: int = 5) -> bool:
     return False
 
 
+def home_tag(home: Path) -> str:
+    """Marks what belongs to the worker in this folder. Worker ids don't: each coordinator counts from 1, and one PC can be
+    in two groups."""
+    return hashlib.sha256(os.path.normcase(str(Path(home).resolve())).encode()).hexdigest()[:12]
+
+
 def paused_flag(home: Path = HOME) -> Path:
     return home / "paused"
 
@@ -66,6 +73,9 @@ class JobContext:
         self.caps = caps                                   # the sandboxed engine reads isolation / GPU support
         self.limits = worker.limits() if hasattr(worker, "limits") else None
         # someone else's job on a PC the platform doesn't trust: agent code must stay inside a VM sandbox
+        self.tag = home_tag(worker.home)
+        # Who asked is only the coordinator's word, so its host could ask in the owner's name. The PC's own setting decides.
+        self.may_manage_models = bool(getattr(worker, "trusted", False) or getattr(self.limits, "manage_models_from_group", False))
         self.owner_job = bool(job.get("owner_job"))
         self.needs_vm_here = not (getattr(worker, "trusted", False) or job.get("owner_job"))
         self.cpu_score = (worker.bench or {}).get("cpu_score", 1.0)
@@ -189,7 +199,9 @@ class Worker:
 
     def caps(self) -> dict:
         lim = self.live_limits.get()
-        return apply_to_caps(probe.capabilities(bool(self.use_gpu and lim.use_gpu), self.job_types, self.bench), lim)
+        caps = apply_to_caps(probe.capabilities(bool(self.use_gpu and lim.use_gpu), self.job_types, self.bench), lim)
+        caps["models_from_group"] = bool(getattr(self, "trusted", False) or lim.manage_models_from_group)
+        return caps
 
     def limits(self) -> Limits:
         live = getattr(self, "live_limits", None)
@@ -323,7 +335,7 @@ class Worker:
             for d in jobs_dir.iterdir():
                 remove_workdir(d)
         try:
-            r = subprocess.run(["docker", "ps", "-aq", "--filter", f"name=shanidar-job-.*-w{self.id}$"],
+            r = subprocess.run(["docker", "ps", "-aq", "--filter", f"label=shanidar.worker={home_tag(self.home)}"],
                                capture_output=True, text=True, timeout=15)
             ids = r.stdout.split()
             if ids:
@@ -331,6 +343,17 @@ class Worker:
                 print(f"removed {len(ids)} orphaned job container(s)")
         except Exception:
             pass
+
+    def not_for_others(self, job: dict) -> str | None:
+        """This PC's own check of what the coordinator also checks: why someone else's job may not run here."""
+        if self.auto_reason:                                      # the owner came back during the long poll
+            return "the PC's owner is using it"
+        if job["type"] in MODEL_JOB_TYPES:
+            from shanidar.runner import store
+            meta = store.installed(str((job.get("spec") or {}).get("model") or ""))
+            if meta and not store.is_shared(meta):
+                return "the PC's owner keeps that model for themselves"
+        return None
 
     def poll_once(self) -> None:
         """Ask for one job and run it. Free memory is measured right before asking and sent along, so the
@@ -346,9 +369,10 @@ class Worker:
             return
         r.raise_for_status()
         job = r.json()
-        if self.auto_reason and not job.get("owner_job"):     # the owner came back during the long poll
-            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": "the PC's owner is using it"})
-            print(f"   job {job['id']} handed back: {self.auto_reason}")
+        why = None if job.get("owner_job") else self.not_for_others(job)
+        if why:
+            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": why})
+            print(f"   job {job['id']} handed back: {why}")
             return
         # Memory can drop during the long poll: re-check before starting a STRANGER's model job and hand it
         # straight back (not counted as an attempt). The owner's own jobs always run; work that is already
@@ -435,8 +459,12 @@ def main() -> None:
     p.add_argument("--join", metavar="CODE", help="volunteers: join this PC with a code from the coordinator admin")
     p.add_argument("--account", metavar="NAME", help="with --join: add this PC to the account you made on the web page "
                                                      "(asks for its password)")
+    p.add_argument("--print-tag", action="store_true", help="print the label of this worker's containers, and exit")
     p.add_argument("--register-only", action="store_true", help="register/join, write settings, and exit")
     a = p.parse_args()
+    if a.print_tag:
+        print(home_tag(a.home))
+        return
     if a.join and a.account:
         a.api_key = sign_in(a.url, a.account)
     w = Worker(a.url, a.home, a.name, a.api_key, False if a.no_gpu else None,

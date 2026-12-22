@@ -199,8 +199,12 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     fset = fbs.add_parser("set"); fset.add_argument("model"); fset.add_argument("fallback", nargs="+")
     fset.add_argument("--allow-less-private", action="store_true"); fset.add_argument("--wait", type=float)
     fclr = fbs.add_parser("clear"); fclr.add_argument("model")
-    pu = sub.add_parser("pull", help="download a model onto this PC (Shanidar runner); --on-my-pcs: onto your workers")
+    pu = sub.add_parser("pull", help="download a model onto this PC: a name from Shanidar's list, hf.co/ORG/REPO[:VERSION], an "
+                                     "https link to a .gguf file, or a .gguf file on this PC")
     pu.add_argument("model")
+    pu.add_argument("--sha256", help="check the file against this SHA-256")
+    pu.add_argument("--yes", action="store_true", help="don't ask before downloading")
+    pu.add_argument("--move", action="store_true", help="for a file on this PC: delete the original afterwards")
     pu.add_argument("--on-my-pcs", action="store_true", help="ask your worker PCs to download it instead (via the coordinator)")
     pu.add_argument("--worker", type=int, action="append", help="with --on-my-pcs: only this worker id (repeatable)")
     pu.add_argument("--wait", action="store_true", help="with --on-my-pcs: show progress until done")
@@ -208,6 +212,8 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     rn.add_argument("model")
     rn.add_argument("--retry-gpu", action="store_true", help="try the GPU again after an earlier GPU failure")
     sub.add_parser("list", help="models downloaded on this PC (Shanidar runner)")
+    shr = sub.add_parser("share", help="let a model from outside Shanidar's list answer other people's questions on this PC")
+    shr.add_argument("model"); shr.add_argument("--off", action="store_true", help="keep it for yourself")
     rmp = sub.add_parser("rm", help="delete a downloaded model from this PC"); rmp.add_argument("model")
     sb = sub.add_parser("sandbox", help="the sandboxed engine volunteers use for other people's AI jobs")
     sb.add_argument("action", choices=["status", "pull", "check"],
@@ -299,7 +305,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
         d = probe.docker_info()
         # `check` re-runs the OS-sandbox self-test now; otherwise the last result (re-run when a week old)
         os_sb = ossandbox.selftest() if a.action == "check" else ossandbox.status()
-        state = sandbox.readiness(d, [m["name"] for m in rstore.list_models()], bool(_settings(HOME).get("trusted")),
+        state = sandbox.readiness(d, [m["name"] for m in rstore.list_models() if rstore.is_shared(m)], bool(_settings(HOME).get("trusted")),
                                   os_sandbox=os_sb)
         try:
             if a.action == "pull":
@@ -341,17 +347,19 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                 print(f"isolation: {state['isolation']} ({state['isolation_detail']})")
         return
     local_pull = a.cmd == "pull" and not (a.on_my_pcs or a.worker)
-    if local_pull or a.cmd in ("run", "list", "rm", "serve"):  # this PC's own models: no coordinator needed
+    if local_pull or a.cmd in ("run", "list", "rm", "serve", "share"):  # this PC's own models: no coordinator needed
         from shanidar.runner import cli as runner_cli
         from shanidar.runner.store import StoreError
         from shanidar.runner.engine import EngineError
         try:
             if a.cmd == "pull":
-                print(runner_cli.pull(a.model))
+                print(runner_cli.pull(a.model, a.sha256, a.yes, a.move))
             elif a.cmd == "run":
                 runner_cli.run(a.model, retry_gpu=a.retry_gpu)
             elif a.cmd == "list":
                 print(runner_cli.list_models())
+            elif a.cmd == "share":
+                print(runner_cli.share(a.model, not a.off))
             elif a.cmd == "rm":
                 print(runner_cli.rm(a.model))
             else:

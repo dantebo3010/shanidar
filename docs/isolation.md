@@ -17,7 +17,8 @@ There are two kinds of work, and they get two kinds of sandbox:
 - **Code** (Run Python, script plugins, Labs): programs someone else wrote. On a volunteer's PC these run only
   in a **VM sandbox**, the strongest wall we have.
 - **AI jobs** (chat, embeddings, an agent's model calls): these run only Shanidar's own llama-server, a fixed
-  build whose sha256 checksum is pinned in the code, reading a model whose checksum is pinned too. Nobody's
+  build whose sha256 checksum is pinned in the code, reading a model file: one from our own list, whose
+  checksum is pinned too, or one the PC's owner chose from elsewhere and decided to share ([runner.md](runner.md)). Nobody's
   program runs; only text goes in and out. On a volunteer's PC these run in an **OS sandbox** (with the full
   graphics card) or in the VM sandbox.
 

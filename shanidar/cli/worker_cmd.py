@@ -29,7 +29,7 @@ def ai_jobs_line(cfg: dict, docker="probe") -> str:
         os_sb = ossandbox.status(run_if_stale=False)
         if not os_sb.get("ok") and ossandbox.SYSTEM == "linux":
             os_sb = {**os_sb, "reason": ossandbox.linux_problem() or os_sb.get("reason")}
-        state = sandbox.readiness(d, [m["name"] for m in store.list_models()], bool(cfg.get("trusted")),
+        state = sandbox.readiness(d, [m["name"] for m in store.list_models() if store.is_shared(m)], bool(cfg.get("trusted")),
                                   os_sandbox=os_sb)
     except Exception as e:  # never let this line break `worker status`
         return f"AI jobs from others: unknown ({e})"

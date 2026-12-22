@@ -82,6 +82,7 @@ class FakeStream:
 
 
 class Ctx:
+    may_manage_models = True
     def __init__(self):
         self.progressed, self.changed = [], False
 

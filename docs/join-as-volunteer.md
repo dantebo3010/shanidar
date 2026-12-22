@@ -75,7 +75,8 @@ text editor; changes apply within seconds, with no restart needed:
   "use_gpu": true,
   "hours": "22:00-07:00",
   "min_free_ram_mb": 1500,
-  "share_while_in_use": false
+  "share_while_in_use": false,
+  "manage_models_from_group": false
 }
 ```
 
@@ -87,6 +88,7 @@ text editor; changes apply within seconds, with no restart needed:
 | `hours` | Only take new work in this time window (your local time; may cross midnight). `null` = any time. |
 | `min_free_ram_mb` | Don't start other people's AI jobs when less free memory than this is left. |
 | `share_while_in_use` | `true` = keep helping others while you use the keyboard or mouse. |
+| `manage_models_from_group` | `true` = you can look up, download, share and remove this PC's models from the group's web page. See below. |
 
 If you make a typo, that one setting is ignored and `shanidar worker status` tells you which one.
 
@@ -181,6 +183,15 @@ This only concerns PCs where **Docker is running**. There are two kinds:
 - take none of these jobs at all: don't run Docker while you share.
 
 `shanidar worker status` tells you when this applies to your PC.
+
+## Who decides which AI models are on your PC
+
+**You do, on your PC:** `.\shanidar pull`, `share` and `rm`. By default the group's web page can't change anything there.
+
+You can allow it with `"manage_models_from_group": true` in the limits file. Then you can do it from the web page too. Know what
+you allow: your PC takes these requests from the group's coordinator, so **whoever runs the group could also make them in your
+name**: fill your disk with models (2 GB always stays free), delete them, or share a model you kept for yourself. They can't
+start other programs, reach your files, or make your PC open addresses in your home network.
 
 ## What the group can see about your PC
 

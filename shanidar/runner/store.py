@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
@@ -39,16 +40,19 @@ def safe_name(model: str) -> str:
 
 
 # ---------- downloading ----------
-def fetch(url: str, dest: Path, size: int, sha256: str, progress=None, client: httpx.Client | None = None) -> Path:
-    """Download to `dest`, resuming a partial `.part` file, and accept it only if size and sha256 match."""
+def fetch(url: str, dest: Path, size: int, sha256: str | None, progress=None, client: httpx.Client | None = None) -> Path:
+    """Download to `dest`, resuming a partial `.part` file, and accept it only if size and sha256 match. Without a
+    sha256 (nobody published one) only the size can be checked, and an old partial file is never continued."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and dest.stat().st_size == size and _sha(dest) == sha256:
         return dest
     part = dest.with_name(dest.name + ".part")
+    if sha256 is None:
+        part.unlink(missing_ok=True)
     http = client or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(60, connect=15),
                                   headers={"User-Agent": "shanidar-runner"})
     for attempt in range(5):
-        have = part.stat().st_size if part.exists() else 0
+        have, too_big = part.stat().st_size if part.exists() else 0, False
         if have > size:
             part.unlink()
             have = 0
@@ -60,17 +64,24 @@ def fetch(url: str, dest: Path, size: int, sha256: str, progress=None, client: h
                 if r.status_code == 416:      # nothing left to send
                     break
                 if r.status_code == 429 or r.status_code >= 500:   # the server is busy or broken right now: try again
-                    raise httpx.HTTPStatusError(f"HTTP {r.status_code} for {url}", request=r.request, response=r)
+                    raise httpx.HTTPStatusError(f"HTTP {r.status_code} for {_shown(url)}", request=r.request, response=r)
                 if r.status_code not in (200, 206):
-                    raise StoreError(f"download failed: HTTP {r.status_code} for {url}")
+                    raise StoreError(f"download failed: HTTP {r.status_code} for {_shown(url)}")
                 if r.status_code == 200 and have:  # the server ignored the range: start again
                     have = 0
                 with open(part, "ab" if have else "wb") as f:
                     for chunk in r.iter_bytes(CHUNK):
-                        f.write(chunk)
                         have += len(chunk)
+                        if have > size:       # the size the owner agreed to is a promise
+                            too_big = True
+                            break
+                        f.write(chunk)
                         if progress:
                             progress(have, size)
+            if too_big:
+                part.unlink(missing_ok=True)
+                raise StoreError(f"{dest.name}: the server sent more than the {size / 2**20:.0f} MB it announced, so the download "
+                                 "was stopped and deleted")
             if have >= size:
                 break
         except (httpx.HTTPError, OSError) as e:
@@ -78,12 +89,17 @@ def fetch(url: str, dest: Path, size: int, sha256: str, progress=None, client: h
                 raise StoreError(f"download failed after 5 tries: {e}") from e
             time.sleep(2 * (attempt + 1))
     got = _sha(part)
-    if part.stat().st_size != size or got != sha256:
+    if part.stat().st_size != size or (sha256 is not None and got != sha256):
         part.unlink(missing_ok=True)
         raise StoreError(f"{dest.name}: the download does not match its pinned checksum (got {got[:12]}...), "
                          "so it was deleted. Try again; if it keeps failing the file upstream has changed.")
     os.replace(part, dest)
     return dest
+
+
+def _shown(url: str) -> str:
+    """A link as it may appear in messages: what follows the '?' can be a secret key (signed links)."""
+    return url.split("?")[0].split("#")[0]
 
 
 def _sha(p: Path) -> str:
@@ -217,11 +233,44 @@ def server_binary(backend: str | None = None, progress=None) -> Path:
 
 
 # ---------- models ----------
+def is_pinned(meta: dict | None) -> bool:
+    """Is this exactly a model from our own catalogue? Everything else runs only inside the OS sandbox."""
+    spec = catalog.MODELS.get((meta or {}).get("name"))
+    return bool(spec) and {f["sha256"] for f in meta["files"]} == {f["sha256"] for f in spec["files"]}
+
+
+def canonical(model: str) -> str:
+    """The name a model has here: upper and lower case don't matter, nor the version if only one is on this PC
+    ('hf.co/org/repo' -> 'hf.co/org/repo:Q4_K_M')."""
+    name = catalog.canonical(model)
+    if name in catalog.MODELS or "/" not in name or not models_dir().exists():
+        return name
+    low = re.sub(r"^(https://)?(www\.)?huggingface\.co/", "hf.co/", name.lower())
+    here = [m for d in models_dir().iterdir() if (m := _read_meta(d))]
+    same = [m["name"] for m in here if m["name"].lower() == low]
+    if not same and ":" not in low:
+        same = [m["name"] for m in here if m["name"].lower().startswith(low + ":")]
+    return same[0] if len(same) == 1 else name
+
+
+def _read_meta(d: Path) -> dict | None:
+    try:
+        m = json.loads((d / "model.json").read_text(encoding="utf-8"))
+        return m if isinstance(m.get("name"), str) and isinstance(m.get("files"), list) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def model_path(model: str) -> Path:
-    return models_dir() / safe_name(catalog.canonical(model))
+    name = canonical(model)
+    if "/" in name:              # names from outside: shortened, and kept apart by a hash of the full name
+        return models_dir() / f"{safe_name(name)[:60]}-{hashlib.sha256(name.lower().encode()).hexdigest()[:8]}"
+    return models_dir() / safe_name(name)
 
 
 def installed(model: str) -> dict | None:
+    if not model:
+        return None
     meta = model_path(model) / "model.json"
     if not meta.exists():
         return None
@@ -249,21 +298,131 @@ def list_models() -> list[dict]:
     return out
 
 
-def pull(model: str, progress=None) -> dict:
-    name = catalog.canonical(model)
-    spec = catalog.MODELS.get(name)
-    if spec is None:
-        raise StoreError(f"'{model}' is not in Shanidar's model catalogue ({', '.join(sorted(catalog.MODELS))})")
-    d = model_path(name)
-    total, done_before = sum(f["size"] for f in spec["files"]), 0
-    for f in spec["files"]:
-        fetch(catalog.url(spec, f), d / f["path"], f["size"], f["sha256"],
-              (lambda got, size, base=done_before: progress(base + got, total)) if progress else None)
-        done_before += f["size"]
-    meta = {"name": name, "repo": spec["repo"], "revision": spec["revision"], "caps": spec["caps"],
-            "license": spec["license"], "files": spec["files"], "size": total, "pulled_at": time.time()}
+def pull(model: str, progress=None, lookup: dict | None = None) -> dict:
+    """Download a model. One from our catalogue needs nothing else. Any other needs `lookup` (from sources.look_up), so
+    what arrives is exactly what its owner was shown."""
+    if lookup is None:
+        name = catalog.canonical(model)
+        spec = catalog.MODELS.get(name)
+        if spec is None:
+            raise StoreError(f"'{model}' is not in Shanidar's model catalogue ({', '.join(sorted(catalog.MODELS))}). Look it up first")
+        files = [{**f, "url": catalog.url(spec, f)} for f in spec["files"]]
+        lookup = {"name": name, "source": "catalogue", "will_verify": "pinned", "files": files,
+                  **{k: spec[k] for k in ("repo", "revision", "caps", "license")}}
+    elif lookup["source"] == "catalogue":
+        return pull(lookup["name"], progress)
+    return _add(lookup, progress)
+
+
+def add_file(path, name: str | None = None, sha256: str | None = None, progress=None, move: bool = False) -> dict:
+    """Add a .gguf file from this PC (the desktop app and `shanidar pull FILE`). There is deliberately no web address that
+    takes a path. Raises sources.SourceError with the text to show if the file can't be used."""
+    from shanidar.runner import sources
+    found = sources.look_up(str(path), sha256, allow_file=True)
+    if found["source"] != "file":
+        raise sources.SourceError(f"there is no file {path}")
+    if found["problem"]:
+        raise sources.SourceError(found["problem"])
+    if name:
+        found["name"] = f"file/{sources._short(name)}"
+    return _add(found, progress, move)
+
+
+def _copy(src: Path, dest: Path, size: int, progress) -> None:
+    done = 0
+    with open(src, "rb") as a, open(dest, "wb") as b:
+        while chunk := a.read(CHUNK):
+            b.write(chunk)
+            done += len(chunk)
+            if progress:
+                progress(min(done, size), size)
+
+
+def _add(found: dict, progress=None, move: bool = False) -> dict:
+    """Bring in the files of a lookup, check them, and only then write model.json, which is what makes a model exist."""
+    from shanidar.runner import gguf, sources
+    d = model_path(found["name"])
+    old = _read_meta(d) if d.exists() else None
+    if old and old["name"].lower() == found["name"].lower() and [f["sha256"] for f in old["files"]] == [f["sha256"] for f in found["files"]] \
+            and installed(found["name"]):
+        return old
+    total, before = sum(f["size"] for f in found["files"]), 0
+    if shutil.disk_usage(HOME).free < total + sources.SPARE_DISK - (sum(p.stat().st_size for p in d.glob("*.part")) if d.exists() else 0):
+        raise StoreError(f"not enough disk space: this needs {(total + sources.SPARE_DISK) / 2**30:.1f} GB free, 2 GB of it as a reserve")
+    fresh = not d.exists()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "model.json").unlink(missing_ok=True)
+    web, files = None, []
+    try:
+        for f in found["files"]:
+            dest = d / safe_name(f["path"].rsplit("/", 1)[-1])
+            show = (lambda got, size, base=before: progress(base + got, total)) if progress else None
+            if f.get("from"):
+                _copy(Path(f["from"]), dest, f["size"], show)
+            else:
+                if web is None and found["source"] != "catalogue":
+                    web = sources.web_client(found.get("allow_private", False)) if found["source"] == "url" else sources.hf_client()
+                fetch(f["url"], dest, f["size"], f["sha256"], show, web)
+            got = _sha(dest)                         # of the copy that will really run, not of the original
+            if f["sha256"] and got != f["sha256"]:
+                raise StoreError(f"{dest.name} does not match the SHA-256 it should have, so it was deleted")
+            if f["role"] != "part":
+                gguf.read(dest, want=("general.architecture",))
+            files.append({"path": dest.name, "size": dest.stat().st_size, "sha256": got, "role": f["role"]})
+            before += f["size"]
+    except gguf.GgufError as e:
+        shutil.rmtree(d, ignore_errors=True)
+        raise StoreError(f"{e}. It was deleted") from e
+    except (StoreError, sources.SourceError, OSError):
+        if fresh and not any(d.glob("*.part")):      # keep a half-finished download so it can continue
+            shutil.rmtree(d, ignore_errors=True)
+        raise
+    link = found["files"][0].get("url") if found["source"] == "url" else None
+    meta = {"name": found["name"], "source": found["source"], "verified": found["will_verify"], "repo": found.get("repo"),
+            "revision": found.get("revision"), "caps": found["caps"], "license": found.get("license"), "quant": found.get("quant"),
+            "architecture": found.get("architecture"), "files": files, "size": total, "shared": found["source"] == "catalogue",
+            **({"link": link.split("?")[0]} if link else {}), "pulled_at": time.time()}
     (d / "model.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    sources.forget(found.get("lookup_id"))             # it may hold a link with a secret key in it: not needed any more
+    if move:
+        for f in found["files"]:
+            if f.get("from"):
+                Path(f["from"]).unlink(missing_ok=True)
     return meta
+
+
+def is_shared(meta: dict) -> bool:
+    """May this model answer OTHER people's questions? Our own catalogue: yes. Any other: only if this PC's owner said so."""
+    return bool(meta.get("shared", is_pinned(meta)))
+
+
+def set_shared(model: str, on: bool) -> dict:
+    meta = installed(model)
+    if not meta:
+        raise StoreError(f"{model} is not on this PC")
+    meta["shared"] = bool(on)
+    (model_path(model) / "model.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    return meta
+
+
+def view(meta: dict) -> dict:
+    """What the API and the CLI show about a model that is here. Facts only: `verified` was written after the check
+    passed, and `sandboxed` is the same rule the engine enforces."""
+    pinned = is_pinned(meta)
+    return {"name": meta["name"], "size": meta.get("size"), "source": meta.get("source") or "catalogue",
+            "verified": "pinned" if pinned else meta.get("verified") or "no", "license": meta.get("license"),
+            "quant": meta.get("quant"), "caps": meta["caps"], "sandboxed": not pinned, "shared": is_shared(meta)}
+
+
+def sandbox_problem() -> str | None:
+    """Why models from outside the catalogue can't run on this PC, or None if they can."""
+    from shanidar.runner import ossandbox
+    st = ossandbox.status()
+    if st.get("ok"):
+        return None
+    return (f"models from outside Shanidar's own list only run inside your system's sandbox, and that can't be used on this PC: "
+            f"{st.get('reason') or 'its test failed'}. What still works here: the models on Shanidar's list "
+            f"({', '.join(sorted(catalog.MODELS))})")
 
 
 def remove(model: str) -> bool:

@@ -32,7 +32,17 @@ if (-not $KeepContainers) {
     $dockerUp = $false
     try { $dockerUp = [bool](& docker version --format '{{.Server.Version}}' 2>$null) } catch { }
     if ($dockerUp) {
-        docker ps -q --filter 'name=shanidar-job-' 2>$null | ForEach-Object { docker rm -f $_ | Out-Null; Write-Host "removed job container $_" }
+        # only those of the workers start.ps1 starts: this PC may also be a worker in someone else's group
+        $root = Split-Path $PSScriptRoot -Parent
+        $py = Join-Path $root '.venv\Scripts\python.exe'
+        Push-Location $root
+        foreach ($homeArgs in @(@(), @('--home', 'data\cpu-worker'))) {
+            $tag = (& $py -m shanidar.worker.agent @homeArgs --print-tag) 2>$null
+            if ($tag -match '^[0-9a-f]{12}$') {
+                docker ps -aq --filter "label=shanidar.worker=$tag" 2>$null | ForEach-Object { docker rm -f $_ | Out-Null; Write-Host "removed job container $_" }
+            }
+        }
+        Pop-Location
     }
 }
 Remove-Item $PidFile -ErrorAction SilentlyContinue

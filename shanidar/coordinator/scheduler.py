@@ -34,6 +34,8 @@ def can_answer(job_type: str, model: str, caps: dict, trusted: bool, own_pc: boo
     """Can this PC answer a model job (chat/embed) with `model`? On a volunteer's PC (not trusted, not the
     requester's own) only its sandboxed engine may answer someone else's AI job: llama-server in a container
     inside a VM sandbox, the model mounted read-only, no network. So the model must be one that engine has."""
+    if not own_pc and model_key(model) in {model_key(m) for m in caps.get("private_models") or []}:
+        return False                               # from outside the catalogue, and its owner didn't choose to share it
     if job_type not in MODEL_JOB_TYPES or trusted or own_pc:
         return has_model(caps, model)
     # Either sandbox will do for AI jobs: the OS sandbox (pinned llama-server, full GPU, self-tested) or the VM one.
@@ -104,6 +106,8 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     if model and not has_model(caps, model):
         return False, f"model {model} not available"
     if model and not can_answer(job["type"], model, caps, bool(worker.get("trusted")), own_machine):
+        if model_key(model) in {model_key(m) for m in caps.get("private_models") or []}:
+            return False, f"the owner of this PC keeps {model} for themselves"
         return False, "a volunteer's PC answers other people's AI jobs only in its sandboxed engine"
     if req.get("needs_vision") and not model_can(caps, model, "vision"):
         return False, f"{model} on this machine can't see images"

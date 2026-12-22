@@ -203,7 +203,7 @@ def runner_caps(caps: dict) -> None:
     """Add what Shanidar's own runner offers: the models downloaded with `shanidar pull` (and their abilities
     from the catalogue). A PC without Ollama can still answer chats this way."""
     try:
-        from shanidar.runner import catalog, store
+        from shanidar.runner import catalog, sources, store
         if (store.host_key(), store.pick_backend(driver=None)) not in catalog.LLAMA_BUILDS:
             return
         mine = store.list_models()
@@ -216,6 +216,14 @@ def runner_caps(caps: dict) -> None:
     mc = caps.setdefault("model_caps", {})
     for m in mine:
         mc[m["name"]] = list(m["caps"])   # the runner is what answers for these (see runners.backend_for)
+    caps["model_info"] = {m["name"]: store.view(m) for m in mine}       # sizes, licences: for the owner's list of models
+    caps["private_models"] = [m["name"] for m in mine if not store.is_shared(m)]
+    caps["model_sources"] = ["catalogue", "huggingface", "url"]          # this version can look models up and remove them
+    try:
+        sources.prune()
+    except OSError:
+        pass
+    caps["free_disk_gb"] = round(shutil.disk_usage(store.HOME if store.HOME.exists() else os.path.expanduser("~")).free / 2**30, 1)
     for t in ("chat", "embed", "pull"):
         if t not in caps["job_types"]:
             caps["job_types"].append(t)
@@ -232,7 +240,7 @@ def sandbox_caps(caps: dict) -> None:
         backend = sandbox.backend_for(caps)
         if not sandbox.image_present(sandbox.IMAGES[backend]):
             return
-        models = [m["name"] for m in store.list_models()]
+        models = [m["name"] for m in store.list_models() if store.is_shared(m)]
     except Exception:
         return
     caps["sandbox_engine"] = {"backend": backend, "models": models}
@@ -264,7 +272,7 @@ def ai_sandbox_caps(caps: dict) -> None:
     else:
         try:
             from shanidar.runner import ossandbox, store
-            models = [m["name"] for m in store.list_models()]
+            models = [m["name"] for m in store.list_models() if store.is_shared(m)]
             ok = bool(models) and ossandbox.status().get("ok")
         except Exception:
             models, ok = [], False

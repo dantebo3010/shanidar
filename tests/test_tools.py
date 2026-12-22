@@ -219,6 +219,7 @@ def test_batch_without_result_is_not_retryable(monkeypatch, tmp_path):
     monkeypatch.setattr(runners.subprocess, "Popen", lambda *a, **kw: P())
 
     class C:
+        tag = "t"
         workdir, job_id, worker_id, cpu_score = tmp_path, 1, 1, 1.0
 
         def download_checkpoint(self): return None

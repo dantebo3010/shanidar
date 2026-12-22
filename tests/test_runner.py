@@ -316,6 +316,7 @@ def test_engine_flags(fake_server):
 # ---- the worker using the runner ----------------------------------------------------------------------------------------
 
 class Ctx:
+    may_manage_models = True
     def __init__(self):
         self.streamed, self.logs, self.prog = [], [], []
 
@@ -370,7 +371,7 @@ def test_worker_pull_and_embed_through_the_runner(fake_server, monkeypatch):
     e, _ = fake_server
     done = []
 
-    def fake_pull(model, progress):
+    def fake_pull(model, progress, found=None):
         progress(50, 100)
         progress(100, 100)
         install(model, caps=("embedding",))

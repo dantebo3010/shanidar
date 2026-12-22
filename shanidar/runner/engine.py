@@ -6,7 +6,6 @@ to it directly. We pick the context length that fits in free memory unless SHANI
 import collections
 import os
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -15,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from shanidar.runner import catalog, store
+from shanidar.runner import gguf, store
 
 IDLE_S = float(os.environ.get("SHANIDAR_RUNNER_IDLE_S", "300"))   # unload a model unused for this long
 START_TIMEOUT_S = float(os.environ.get("SHANIDAR_RUNNER_START_S", "300"))
@@ -28,57 +27,18 @@ class EngineError(Exception):
 
 
 # ---------- GGUF header (only the few numbers we need) ----------
-_SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
-
-
 def gguf_metadata(path: Path, want: tuple[str, ...] = ()) -> dict:
-    """Key/values from a GGUF file's header. Big arrays (the vocabulary) are skipped, not loaded."""
-    out = {}
-    with open(path, "rb") as f:
-        if f.read(4) != b"GGUF":
-            raise EngineError(f"{path.name} is not a GGUF file")
-        version, = struct.unpack("<I", f.read(4))
-        if version < 2:
-            raise EngineError(f"{path.name}: GGUF version {version} is too old")
-        _, n_kv = struct.unpack("<QQ", f.read(16))
-
-        def read_str():
-            n, = struct.unpack("<Q", f.read(8))
-            return f.read(n).decode("utf-8", errors="replace")
-
-        def read_val(t):
-            if t == 8:
-                return read_str()
-            if t == 9:
-                it, n = struct.unpack("<IQ", f.read(12))
-                if it == 8:
-                    for _ in range(n):
-                        k, = struct.unpack("<Q", f.read(8))
-                        f.seek(k, 1)
-                elif it in _SCALAR:
-                    f.seek(struct.calcsize(_SCALAR[it]) * n, 1)
-                else:
-                    for _ in range(n):
-                        read_val(it)
-                return None
-            fmt = _SCALAR.get(t)
-            if fmt is None:
-                raise EngineError(f"{path.name}: unknown GGUF value type {t}")
-            return struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
-
-        for _ in range(n_kv):
-            key = read_str()
-            t, = struct.unpack("<I", f.read(4))
-            v = read_val(t)
-            if not want or key in want or key == "general.architecture":
-                out[key] = v
-    return out
+    """Key/values from a GGUF file's header (see gguf.py: the file may be hostile)."""
+    try:
+        return gguf.read(path, want)
+    except gguf.GgufError as e:
+        raise EngineError(str(e)) from e
 
 
 def kv_bytes_per_token(meta: dict) -> int:
     """Memory one token of context takes (keys + values, f16), from the model's own shape."""
     arch = meta.get("general.architecture", "")
-    g = lambda k, d=0: meta.get(f"{arch}.{k}", d)  # noqa: E731
+    g = lambda k, d=0: gguf.count(meta, f"{arch}.{k}", d)  # noqa: E731
     layers, heads = g("block_count"), g("attention.head_count", 1) or 1
     head_kv = g("attention.head_count_kv", heads) or heads
     embd = g("embedding_length")
@@ -157,7 +117,7 @@ def choose_ctx(model_bytes: int, extra_bytes: int, meta: dict, free_mb: int | No
     forced = os.environ.get("SHANIDAR_CTX")
     if forced:
         return int(forced)
-    trained = meta.get(f"{meta.get('general.architecture', '')}.context_length") or MAX_CTX
+    trained = gguf.count(meta, f"{meta.get('general.architecture', '')}.context_length") or MAX_CTX
     per_tok = kv_bytes_per_token(meta) or 1
     if free_mb is None:
         return int(min(trained, 4096 if on_gpu else 8192))
@@ -204,7 +164,7 @@ class Engine:
 
     # -- lifecycle --
     def ensure(self, model: str) -> str:
-        name = catalog.canonical(model)
+        name = store.canonical(model)
         with self.lock:
             if self.model == name and self.proc and self.proc.poll() is None:
                 self.last_used = time.monotonic()
@@ -217,6 +177,8 @@ class Engine:
         meta = store.installed(name)
         if not meta:
             raise EngineError(f"{name} is not downloaded on this PC (shanidar pull {name})")
+        if not self.ISOLATED and not store.is_pinned(meta):
+            raise EngineError(f"{name} is from outside Shanidar's own list, so it only runs inside the sandbox")
         d = store.model_path(name)
         model_file = next(d / f["path"] for f in meta["files"] if f["role"] == "model")
         mmproj = next((d / f["path"] for f in meta["files"] if f["role"] == "mmproj"), None)
@@ -249,6 +211,7 @@ class Engine:
             print(f"[runner] {self.note}")
             self._launch(name, meta, model_file, mmproj, "cpu", on_gpu=False)
 
+    ISOLATED = False             # True only for the engines that run llama-server inside a sandbox
     WHERE = "on this PC"
     FAILURES = OWN_FAILURES
     RETRY = "shanidar run {name} --retry-gpu"

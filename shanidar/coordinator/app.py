@@ -417,7 +417,7 @@ def _routes(app: FastAPI) -> None:
             me = row(conn.execute("SELECT * FROM workers WHERE id = ?", (w["id"],)).fetchone())
             job = leases.try_grant(conn, me, now())
             if job:
-                return job
+                return pulls.link_for(job)
             if time.monotonic() >= deadline:
                 return Response(status_code=204)
             time.sleep(0.5)

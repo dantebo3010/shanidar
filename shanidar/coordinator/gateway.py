@@ -377,13 +377,14 @@ def register(app: FastAPI) -> None:
     async def models(request: Request, user=Depends(auth.current_user)):
         conn, out = request.app.state.db.conn, []
         cond, args = serving(user["id"])
-        for r in conn.execute(f"SELECT owner_user_id, caps FROM workers WHERE {cond}", args):
-            caps = json.loads(r["caps"])
+        for r in conn.execute(f"SELECT owner_user_id, trusted, caps FROM workers WHERE {cond}", args):
+            caps, own = json.loads(r["caps"]), r["owner_user_id"] == user["id"]
             if "chat" not in caps.get("job_types", []):
                 continue
             for m in caps.get("models", []):
-                out.append({"id": f"community/{m}", "object": "model", "owned_by": "community"})
-                if r["owner_user_id"] == user["id"]:
+                if scheduler.can_answer("chat", m, caps, bool(r["trusted"]), own):    # list only what would really answer
+                    out.append({"id": f"community/{m}", "object": "model", "owned_by": "community"})
+                if own:
                     out.append({"id": f"local/{m}", "object": "model", "owned_by": "your-pc"})
         for c in providers.list_keys(conn, user["id"]):
             for mid in await _provider_models(request, user["id"], c["provider"]):

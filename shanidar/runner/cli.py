@@ -11,7 +11,7 @@ import time
 
 import httpx
 
-from shanidar.runner import catalog, engine, store
+from shanidar.runner import catalog, engine, sources, store
 
 
 def _bar(prefix: str):
@@ -26,44 +26,107 @@ def _bar(prefix: str):
     return show
 
 
-def pull(model: str) -> str:
-    name = catalog.canonical(model)
-    spec = catalog.MODELS.get(name)
-    if spec is None:
-        return f"'{model}' is not in the catalogue. Available: {', '.join(sorted(catalog.MODELS))}"
+def _gb(size: int | None) -> str:
+    return "?" if size is None else f"{size / 2**30:.2f} GB" if size >= 2**28 else f"{size / 2**20:.0f} MB"
+
+
+VERIFIED = {"pinned": "checked against Shanidar's own list", "publisher": "matches the publisher's checksum",
+            "yours": "matches the checksum you gave", "no": "no checksum to compare with"}
+WILL_VERIFY = {"publisher": "against the publisher's checksum", "yours": "against the SHA-256 you gave",
+               "no": "only its size: nobody published a checksum"}
+FITS = {"gpu": "yes, on the graphics card", "memory": "yes, in normal memory (slower)", "no": "no"}
+
+
+def _ask(question: str, inp=None, out=None) -> bool:
+    inp, out = inp or sys.stdin, out or sys.stdout
+    if not inp.isatty():
+        return False
+    out.write(f"{question} [y/N] ")
+    out.flush()
+    return inp.readline().strip().lower() in ("y", "yes")
+
+
+def describe(found: dict) -> str:
+    lines = [found["name"],
+             f"  From:      {'https://huggingface.co/' + found['repo'] if found.get('repo') else found['files'][0].get('url') or found['files'][0].get('from')}",
+             f"  Version:   {found['why']}",
+             f"  Size:      {_gb(found['size'])}   Fits this PC: {FITS[found['fits']]}",
+             f"  Licence:   {found.get('license') or 'not stated'}",
+             f"  Can:       {', '.join(found['caps'])}",
+             f"  Checked:   {WILL_VERIFY.get(found['will_verify'], '')}",
+             "  Runs:      inside the sandbox on this PC. Only for you, unless you share it (shanidar share)"]
+    every = found.get("choices", [])
+    usual = [c for c in every if c["quant"] in ("Q2_K", "Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "F16", found["quant"])] or every[:8]
+    if len(every) > 1:
+        lines.append("  Versions:  " + ", ".join(f"{c['quant']} {_gb(c['size'])}" + ("" if c["fits"] != "no" else " (too big)") for c in usual)
+                     + (f", and {len(every) - len(usual)} more" if len(every) > len(usual) else "")
+                     + f"   (choose one: shanidar pull {found['name'].rsplit(':', 1)[0]}:VERSION)")
+    return "\n".join(lines + [f"  Note:      {w}" for w in found["warnings"]])
+
+
+def pull(model: str, sha256: str | None = None, yes: bool = False, move: bool = False, ask=_ask) -> str:
+    """From our catalogue: straight away. From anywhere else: show what it is first, and ask."""
+    found = None
+    if catalog.canonical(model.strip().lower()) not in catalog.MODELS:
+        try:
+            try:
+                found = sources.look_up(model, sha256, allow_file=True)
+            except sources.PrivateAddress as e:
+                if not ask(f"{e}.\nIs this your own network, and do you trust that address?"):
+                    raise
+                found = sources.look_up(model, sha256, allow_file=True, allow_private=True)
+        except sources.SourceError as e:
+            raise store.StoreError(str(e)) from e
+        print(describe(found))
+        if found["problem"]:
+            raise store.StoreError(found["problem"])
+        if not yes and not ask(f"Download {_gb(found['size'])}?" if found["source"] != "file" else f"Copy {_gb(found['size'])}?"):
+            return "Nothing was downloaded." + ("" if sys.stdin.isatty() else " Add --yes to go ahead without being asked.")
     exe = store.server_binary(progress=_bar(f"llama.cpp {catalog.LLAMA_TAG}"))
     print()
-    m = store.pull(name, progress=_bar(name))
+    if found and found["source"] == "file":
+        m = store.add_file(found["files"][0]["from"], sha256=sha256, progress=_bar(found["name"]), move=move)
+    else:
+        m = store.pull(model, _bar(found["name"] if found else catalog.canonical(model.strip().lower())), found)
     print()
-    return (f"{name} is ready ({m['size'] / 2**30:.2f} GB, licence: {m['license']}, from {m['repo']}). "
-            f"Engine: {exe.parent.name}. Try: shanidar run {name}")
+    return (f"{m['name']} is ready ({_gb(m['size'])}, licence: {m['license'] or 'not stated'}, {VERIFIED[store.view(m)['verified']]}). "
+            f"Engine: {exe.parent.name}. Try: shanidar run {m['name']}")
 
 
 def list_models() -> str:
-    rows = store.list_models()
+    rows = [store.view(m) for m in store.list_models()]
     if not rows:
-        return "No models yet. Download one: shanidar pull gemma3:4b   (catalogue: " + ", ".join(sorted(catalog.MODELS)) + ")"
-    return "\n".join(f"{m['name']:<20} {m['size'] / 2**30:6.2f} GB  {', '.join(m['caps']):<22} {m['license']}"
-                     for m in rows)
+        return ("No models yet. Download one: shanidar pull gemma3:4b   (Shanidar's list: " + ", ".join(sorted(catalog.MODELS))
+                + ")\nOr any GGUF model from Hugging Face: shanidar pull hf.co/<publisher>/<model>-GGUF")
+    wide = max(20, *(len(m["name"]) for m in rows))
+    return "\n".join(f"{m['name']:<{wide}} {_gb(m['size']):>9}  {', '.join(m['caps']):<22} {m['license'] or 'licence not stated'}"
+                     + ("" if m["source"] == "catalogue" else f"  [{VERIFIED[m['verified']]}; sandboxed; "
+                        f"{'shared with others' if m['shared'] else 'only for you'}]") for m in rows)
+
+
+def share(model: str, on: bool) -> str:
+    m = store.set_shared(model, on)
+    if store.is_pinned(m) and on:
+        return f"{m['name']} may answer other people's questions."
+    return (f"{m['name']} may now answer other people's questions on this PC, inside the sandbox. Take it back: "
+            f"shanidar share {m['name']} --off" if on else f"{m['name']} is now only for you.")
 
 
 def rm(model: str) -> str:
-    e = engine.engine()
-    if e.model == catalog.canonical(model):
-        e.stop()
     return f"removed {model}" if store.remove(model) else f"{model} is not downloaded"
 
 
 def run(model: str, inp=None, out=None, retry_gpu: bool = False) -> None:
     """Interactive chat on this PC. /clear forgets the conversation, /exit quits."""
     inp, out = inp or sys.stdin, out or sys.stdout
-    name = catalog.canonical(model)
+    name = store.canonical(model)
     if not store.installed(name):
         out.write(f"{name} is not downloaded yet: shanidar pull {name}\n")
         return
+    from shanidar.runner.ossandbox.engine import engine_for
+    e = engine_for(name)
     if retry_gpu:
-        engine.forget_gpu_failure(name)
-    e = engine.engine()
+        engine.forget_gpu_failure(name, e.FAILURES)
     out.write(f"loading {name}…\n")
     out.flush()
     e.ensure(name)

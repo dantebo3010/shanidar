@@ -202,9 +202,9 @@ def sandboxed(ctx) -> bool:
     return bool(getattr(ctx, "needs_vm_here", False))
 
 
-def model_engine(ctx):
+def model_engine(ctx, ctx_model: str | None = None):
     """The engine for this job. Using one stops the other, so only one model is ever in memory."""
-    from shanidar.runner import engine, sandbox
+    from shanidar.runner import engine, sandbox, store
     from shanidar.runner.ossandbox import engine as os_engine
     caps = getattr(ctx, "caps", None) or {}
     engines = {"shanidar": lambda: engine.engine(),
@@ -213,7 +213,9 @@ def model_engine(ctx):
     if sandboxed(ctx):   # someone else's AI job on a volunteer's PC: a sandbox, never the plain engine
         want = "os-sandbox" if caps.get("isolation_ai") == "os-sandbox" else "sandbox"
     else:
-        want = "shanidar"
+        # the owner's own job, or a trusted PC: still a sandbox if the model isn't from our own catalogue
+        meta = store.installed(ctx_model) if ctx_model else None
+        want = "shanidar" if meta is None or store.is_pinned(meta) else "os-sandbox"
     for name, existing in (("shanidar", engine._ENGINE), ("os-sandbox", os_engine._ENGINE),
                            ("sandbox", sandbox._SANDBOX)):
         if name != want and existing is not None:
@@ -229,7 +231,7 @@ def run_chat(spec: dict, ctx) -> dict:
     if backend_for(spec["model"]) == "ollama" and not sandboxed(ctx):
         return run_chat_ollama(spec, ctx)
     from shanidar.runner import chat, engine
-    eng, where = model_engine(ctx)
+    eng, where = model_engine(ctx, spec["model"])
     ctx.log(f"{where} chat model={spec['model']}" + (f" tools={len(spec['tools'])}" if spec.get("tools") else ""))
     pending, last = [], [time.monotonic()]
 
@@ -263,7 +265,7 @@ def run_embed(spec: dict, ctx) -> dict:
     if backend_for(spec["model"]) == "ollama" and not sandboxed(ctx):
         return run_embed_ollama(spec, ctx)
     from shanidar.runner import chat, engine
-    eng, where = model_engine(ctx)
+    eng, where = model_engine(ctx, spec["model"])
     ctx.log(f"{where} embed model={spec['model']} inputs={len(spec['input'])}")
     try:
         with eng.use(spec["model"]) as url:
@@ -279,10 +281,44 @@ def run_embed(spec: dict, ctx) -> dict:
             "dimensions": len(vecs[0]) if vecs else 0, "engine": where}
 
 
+MANAGE_HERE = ("this PC doesn't let the group's web page change its models. Do it on the PC itself (shanidar pull, share, rm), or "
+               "set \"manage_models_from_group\": true in its limits.json")
+
+
+def run_models(spec: dict, ctx) -> dict:
+    """The owner looks a model up, removes it, or chooses whether it may help others, from the web page."""
+    from shanidar.runner import engine, sources, store
+    from shanidar.runner.ossandbox import engine as os_engine
+    action, model = spec["action"], spec["model"]
+    try:
+        if action == "lookup":
+            return sources.for_the_group(sources.look_up(model, spec.get("sha256")))       # no local files, no private addresses: not from the web
+        if action == "remove":
+            for e in (engine._ENGINE, os_engine._ENGINE):
+                if e is not None and e.model == store.canonical(model):
+                    e.stop()
+            if not store.remove(model):
+                raise JobError(f"{model} is not on this PC")
+            return {"model": model, "status": "removed"}
+        if action == "share":
+            return store.view(store.set_shared(model, bool(spec.get("shared"))))
+    except (sources.SourceError, store.StoreError) as e:
+        raise JobError(str(e)) from e
+    finally:
+        ctx.models_changed()
+    raise JobError(f"this version of Shanidar doesn't know {action!r}. Update it on this PC")
+
+
 def run_pull(spec: dict, ctx) -> dict:
-    if backend_for(spec["model"], pulling=True) == "ollama":
+    if not getattr(ctx, "owner_job", True):
+        raise JobError("only a PC's owner decides which models are on it")
+    if not getattr(ctx, "may_manage_models", False):
+        raise JobError(MANAGE_HERE)
+    if spec.get("action"):
+        return run_models(spec, ctx)
+    if not spec.get("lookup_id") and backend_for(spec["model"], pulling=True) == "ollama":
         return run_pull_ollama(spec, ctx)
-    from shanidar.runner import store
+    from shanidar.runner import sources, store
     model = spec["model"]
     ctx.log(f"shanidar runner pull {model}")
     last = [0.0]
@@ -295,7 +331,12 @@ def run_pull(spec: dict, ctx) -> dict:
             last[0] = time.monotonic()
 
     try:
-        meta = store.pull(model, progress)
+        found = sources.looked_up(spec["lookup_id"]) if spec.get("lookup_id") else None
+        if found and found["name"] != model:
+            raise JobError("that lookup was for another model. Look it up again")
+        meta = store.pull(model, progress, found)
+    except sources.SourceError as e:
+        raise JobError(str(e)) from e
     except store.StoreError as e:
         raise (JobError if "not in Shanidar's model catalogue" in str(e) else RuntimeError)(str(e))
     ctx.progress({"status": "success", "completed": meta["size"], "total": meta["size"]})
@@ -326,6 +367,15 @@ def vm_runtime_args(spec: dict, ctx) -> list[str]:
     if getattr(ctx, "needs_vm_here", True):
         raise RuntimeError("this job needs a VM sandbox and this PC has none (plain containers only)")
     return []      # trusted PC or the owner's own: normal container rules
+
+
+def container_name(ctx) -> str:
+    return f"shanidar-job-{ctx.job_id}-w{ctx.worker_id}-{ctx.tag}"
+
+
+def container_labels(ctx) -> list[str]:
+    """How this worker, and scripts/stop.ps1, find their own containers and nobody else's."""
+    return ["--label", f"shanidar.worker={ctx.tag}"]
 
 
 def sandbox_args(name: str, spec: dict, ckpt: Path, out: Path, extra: list[str] | None = None) -> list[str]:
@@ -365,9 +415,9 @@ def run_batch(spec: dict, ctx) -> dict:
         ckpt_file.write_bytes(prior)
         ctx.log(f"downloaded checkpoint ({len(prior)} bytes) — resuming")
 
-    name = f"shanidar-job-{ctx.job_id}-w{ctx.worker_id}"
+    name = container_name(ctx)
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)  # leftover from a crashed run
-    proc = subprocess.Popen(sandbox_args(name, spec, ckpt, out, isolation), stdout=subprocess.PIPE,
+    proc = subprocess.Popen(sandbox_args(name, spec, ckpt, out, container_labels(ctx) + isolation), stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     threading.Thread(target=lambda: [ctx.log(line.rstrip()) for line in proc.stdout], daemon=True).start()
 

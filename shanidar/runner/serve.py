@@ -6,7 +6,8 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from shanidar.runner import catalog, engine, store
+from shanidar.runner import engine, store
+from shanidar.runner.ossandbox.engine import engine_for
 
 app = FastAPI(title="shanidar runner")
 
@@ -23,10 +24,10 @@ def models():
 
 async def _forward(request: Request, path: str):
     body = await request.json()
-    name = catalog.canonical(str(body.get("model") or ""))
+    name = store.canonical(str(body.get("model") or ""))
     if not store.installed(name):
         return _err(404, f"model '{name}' is not downloaded on this PC (shanidar pull {name})")
-    e = engine.engine()
+    e = await asyncio.to_thread(engine_for, name)      # models from outside our catalogue: the sandboxed engine
     use = e.use(name)
     try:
         url = await asyncio.to_thread(use.__enter__)

@@ -35,7 +35,8 @@ shanidar serve               # OpenAI-compatible API at http://127.0.0.1:11435/v
   time: `shanidar run MODEL --retry-gpu` tries the GPU again. Failures inside the OS sandbox (other people's AI
   jobs) are kept apart, so they never slow down your own chats, or the other way round. `shanidar sandbox check`
   lists them, and `shanidar sandbox check --retry-gpu` tries the GPU again there.
-- **Models**: GGUF files from Hugging Face. Each name maps to one repository pinned to a commit, one file per
+- **Any other open model**: see "Models from anywhere" below.
+- **Models on our own list**: GGUF files from Hugging Face. Each name maps to one repository pinned to a commit, one file per
   role, and that file's sha256 and size (`shanidar/runner/catalog.py`).
 
 | Name | Source | Size | Can |
@@ -132,3 +133,50 @@ Honest limits:
   CPU-only in the sandbox**, so slowly. GPU + gVisor needs gVisor's GPU proxy, and Kata runs CPU-only.
 - When a sandboxed model fails to load there are no logs to show (by design). Run the same model with `shanidar run`
   to see the error.
+
+## Models from anywhere
+
+```
+shanidar pull hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF            # Hugging Face: picks a version that fits this PC
+shanidar pull hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q5_K_M     # or choose one; a huggingface.co page address works too
+shanidar pull https://example.org/model.gguf --sha256 <64 characters>
+shanidar pull D:\Downloads\model.gguf                               # a file on this PC (copied; --move deletes the original)
+shanidar share <name>                                               # let it answer other people's questions too (--off: stop)
+```
+
+Before anything is downloaded you see what it is, its size, its licence, whether it fits this PC, and what can and can't be
+checked. Then it asks. (`--yes` skips the question.) The web page does the same through `/models/lookup`.
+
+**Only GGUF files.** Pickle files (`.bin`, `.pt`, `.pth`, `.ckpt`) are refused because opening one can run hidden programs.
+`.safetensors` is a safe format, but our engine can't run it. Most models have a GGUF version on Hugging Face.
+
+**What "checked" means**
+
+| Shown as | Meaning |
+| --- | --- |
+| checked against Shanidar's own list | We chose this file and pinned its checksum. |
+| matches the publisher's checksum | The file is what the publisher put on Hugging Face, at a fixed version. It says nothing about whether the publisher can be trusted. |
+| matches the checksum you gave | As good as the place you got the checksum from. |
+| no checksum to compare with | Nobody vouches for it. Shanidar records its own checksum, which only shows later changes. |
+
+**Can a model file be dangerous?** Yes. It isn't a program, but the engine has to read it, and engines have had bugs that let a
+specially made file take over the program opening it (for llama.cpp for example CVE-2025-49847 and CVE-2026-33298; both are
+fixed in the version we pin, but the next one won't be). A checksum doesn't protect against that. So:
+
+- Every model that isn't on our own list runs **only inside your system's sandbox**, also for your own chats: no internet,
+  no access to your files, and no way back to your PC except its answers. The graphics driver is still shared
+  ([isolation.md](isolation.md)).
+- If the sandbox can't be used on a PC, such models are refused there. The models on our own list still work.
+- The sandbox doesn't make a model honest: it can still give wrong or harmful answers.
+
+**Who can use them.** Only you, until you `shanidar share` one. Then other members' questions may use it on your PC, in the same
+sandbox.
+
+**Links.** Your PC does the downloading, never the coordinator. Links into private networks (your router, other devices,
+Tailscale addresses) are refused. If you type such a link yourself in the terminal, it asks you first.
+
+**Models that need you to accept terms** (some from Google or Meta): Shanidar doesn't sign in to Hugging Face for you. It tells
+you which file to download in your browser and how to add it.
+
+**Ollama's library.** Shanidar doesn't download from it directly: Ollama's terms (August 2026) don't allow automated access
+without permission. With Ollama installed, `ollama pull <name>` works as before and Shanidar can use the model.

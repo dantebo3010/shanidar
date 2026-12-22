@@ -5,7 +5,8 @@ import threading
 from pathlib import Path
 
 from shanidar.runner import engine as eng
-from shanidar.runner import ossandbox
+from shanidar.runner import ossandbox, store
+from shanidar.runner.gguf import plain
 from shanidar.runner.ossandbox import relay
 from shanidar.runner.ossandbox.broker import DEVICE_WORDS
 
@@ -43,6 +44,7 @@ class OsSandboxEngine(eng.Engine):
         super().__init__(*a, **kw)
         self.device_lines: collections.deque[str] = collections.deque(maxlen=20)
 
+    ISOLATED = True
     WHERE = "inside the sandbox"
     FAILURES = eng.SANDBOX_FAILURES
     RETRY = "shanidar sandbox check --retry-gpu"
@@ -81,7 +83,7 @@ class OsSandboxEngine(eng.Engine):
         """llama-server's stderr, kept in memory only: error lines (as the plain engine does) and the GPU device lines
         (e.g. Metal's), which say whether the GPU really works inside the sandbox. Never message content."""
         for raw in proc.stderr:
-            line = raw.decode("utf-8", "replace").rstrip()
+            line = plain(raw.decode("utf-8", "replace").rstrip())
             low = line.lower()
             if any(w in low for w in ("error", "failed", "out of memory", "unable")):
                 self.errors.append(line[:300])
@@ -113,6 +115,16 @@ def _strip_host_port(args: list[str]) -> list[str]:
 
 _ENGINE: OsSandboxEngine | None = None
 _LOCK = threading.Lock()
+
+
+def engine_for(model: str) -> eng.Engine:
+    """The engine for this PC's owner's own use: the plain one for models from our catalogue, the sandboxed one for any
+    other. The one not used is stopped, so only one model is ever in memory."""
+    pinned = store.is_pinned(store.installed(model))
+    other = _ENGINE if pinned else eng._ENGINE
+    if other is not None:
+        other.stop()
+    return eng.engine() if pinned else engine()
 
 
 def engine() -> OsSandboxEngine:

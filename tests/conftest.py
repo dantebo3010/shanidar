@@ -9,6 +9,8 @@ def _isolated_runner_store(tmp_path_factory, monkeypatch):
     from shanidar.runner import engine, ossandbox, store
     from shanidar.runner.ossandbox import engine as os_engine
     monkeypatch.setattr(store, "HOME", tmp_path_factory.mktemp("runner-home"))
+    # tests install small fake files under real and made-up names; tests/test_sources.py uses the real rule
+    monkeypatch.setattr(store, "is_pinned", lambda meta: True)
     monkeypatch.setattr(engine, "_ENGINE", None)
     monkeypatch.setattr(os_engine, "_ENGINE", None)
     # the real OS-sandbox self-test changes folder permissions: tests opt in explicitly (tests/test_ossandbox.py)
