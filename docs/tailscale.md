@@ -42,7 +42,7 @@ you already have, and use the console's preview and tests before saving):
 {
   "grants": [
     // your own devices: full access, as today
-    { "src": ["autogroup:admin"], "dst": ["*"], "ip": ["*"] },
+    { "src": ["autogroup:member"], "dst": ["*"], "ip": ["*"] },
     // people you shared a machine with: only its HTTPS address
     { "src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:443"] }
   ]
@@ -50,7 +50,12 @@ you already have, and use the console's preview and tests before saving):
 ```
 
 `"dst": ["*"]` doesn't open your other machines: shared people only ever reach machines you shared with them. If your
-policy still has the rule that lets everyone reach everything, remove it, or it wins over the limit above.
+policy still has the rule that lets everyone reach everything (`"src": ["*"]`), remove it, or it wins over the limit
+above. Use `autogroup:member` for your own devices, not `autogroup:admin`: Tailscale lists the owner as a separate role
+(`autogroup:owner`), while `autogroup:member` covers every direct member and leaves out the people you share with.
+
+The default policy also has a `nodeAttrs` entry that allows Funnel. Delete that entry too: Shanidar never uses Funnel,
+which would put the coordinator on the public internet.
 
 **Then share:** admin console > Machines > the coordinator PC > Share. Send each member their own single-use link
 (unused links expire after 30 days). They must use the **full** name, `https://<machine>.<tailnet>.ts.net`; short names
