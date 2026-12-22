@@ -129,9 +129,15 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
         code = ask(url, admin, "/admin/join-codes", {"note": "maya", "uses": 1, "expires_in_hours": 1})["code"]
         assert app.call("use_pc", url=url, key=me, use="share", code=code, name="maya-pc")["ok"] == {}
         assert mine(lambda w: w["shares"])["shares"] is True
-        assert app.call("use_pc", url=url, key=me, use="own")["ok"] == {}       # back again, without a new code
-        time.sleep(1)
+        # back again at once, while sharing may still be starting: stopping always wins
+        assert app.call("use_pc", url=url, key=me, use="own")["ok"] == {}
         assert app.call("state", url=url)["ok"]["pc"]["use"] == "own"
+        assert mine(lambda w: not w["shares"])
+        assert app.call("use_pc", url=url, key=me, use="share")["ok"] == {}     # no new code needed
+        assert app.call("use_pc", url=url, key=me, use="off")["ok"] == {}
+        time.sleep(3)
+        pc = app.call("state", url=url)["ok"]["pc"]
+        assert not pc["on"] and not pc["starting"] and pc["use"] is None
     finally:
         assert app.leave() == 0
 
@@ -139,7 +145,7 @@ def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path
 def test_a_password_is_never_sent_unprotected_without_a_yes(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(helper, "sign_in", lambda url, *a: (sent.append(url), ("key", None))[1])
-    monkeypatch.setattr(helper, "_on_tailscale", lambda: False)
+    monkeypatch.setattr(helper, "_through_tailscale", lambda to: False)
     h = helper.Helper(tmp_path)
     for address in ("http://192.0.2.7:8000", "http://100.100.1.2:8000", "http://no-such-host.invalid"):
         assert "unprotected" in h.sign_in(address, "maya", "secret-word")["ask"]
@@ -147,8 +153,20 @@ def test_a_password_is_never_sent_unprotected_without_a_yes(tmp_path, monkeypatc
     assert h.sign_in("http://192.0.2.7:8000", "maya", "secret-word", accept_http=True)["key"] == "key"
     assert h.sign_in("https://lab.example.org", "maya", "secret-word")["key"] == "key"
     assert h.sign_in("http://127.0.0.1:8010", "maya", "secret-word")["key"] == "key"
-    monkeypatch.setattr(helper, "_on_tailscale", lambda: True)
+    monkeypatch.setattr(helper, "_through_tailscale", lambda to: str(to) == "100.100.1.2")
     assert helper.private_way("http://100.100.1.2:8000") and not helper.private_way("http://192.0.2.7:8000")
+
+
+def test_an_address_that_only_looks_like_tailscale_is_not_trusted(monkeypatch):
+    """100.64.0.0/10 is also used by ordinary internet providers. Here the system would send from a Wi-Fi address."""
+    class Wifi:
+        def __init__(self, *a): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def connect(self, to): pass
+        def getsockname(self): return ("192.168.1.20", 5000)
+    monkeypatch.setattr(helper.socket, "socket", Wifi)
+    assert not helper._through_tailscale(helper.ipaddress.ip_address("100.100.1.2"))
 
 
 def test_only_the_file_picker_can_name_a_file(tmp_path):

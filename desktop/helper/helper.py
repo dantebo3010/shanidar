@@ -10,7 +10,6 @@ import ipaddress
 import json
 import os
 import platform
-import runpy
 import shutil
 import socket
 import subprocess
@@ -43,9 +42,6 @@ def prepare(home: Path) -> None:
     speed = Path(getattr(sys, "_MEIPASS", "")) / SPEED_LIB
     if speed.is_file():                       # faster Knowledge search; without it Python does the same, slower
         os.environ["SHANIDAR_SPEED_LIB"] = str(speed)
-    if getattr(sys, "frozen", False):         # the OS sandbox needs a Python inside it: this program is one (see main)
-        from shanidar.runner import ossandbox
-        ossandbox.python_exe = lambda: Path(sys.executable).resolve()
     # Prototype limits: no Docker jobs and no Ollama. Containers and Ollama's models would outlive the app.
     probe.docker_info = lambda: None
     probe._ollama_tags = lambda: None
@@ -127,15 +123,17 @@ class PC:
 
     def __init__(self, home: Path):
         self.home, self.worker, self.thread, self.error, self.starting, self.use = home, None, None, None, False, None
+        self.cancelled = threading.Event()
 
     def start(self, url: str, name: str, key: str, code: str | None = None, use: str = "own") -> None:
         if self.starting or self.running:
             return
         self.error, self.starting, self.use = None, True, use
-        self.thread = threading.Thread(target=self._run, args=(url, name, key, code, use == "share"), daemon=True)
+        self.cancelled = threading.Event()              # each start has its own, so stopping one can't be undone by the next
+        self.thread = threading.Thread(target=self._run, args=(url, name, key, code, use == "share", self.cancelled), daemon=True)
         self.thread.start()
 
-    def _run(self, url, name, key, code, share) -> None:
+    def _run(self, url, name, key, code, share, cancelled) -> None:
         import httpx
         from shanidar.worker import agent
         from shanidar.worker.limits import LiveLimits
@@ -168,6 +166,8 @@ class PC:
                 super().run_job(job)
         try:
             w = AppWorker(url, self.home, name, key, None, ["echo", "chat", "embed", "pull"], share, join_code=code)
+            if cancelled.is_set():
+                return                      # "stop" was pressed while it was starting: it never asks for work
             self.worker = w
         except SystemExit as e:             # e.g. a wrong or used join code
             self.error = str(e)
@@ -233,6 +233,11 @@ class PC:
             self.worker.caps_dirty = True
 
     def stop(self) -> None:
+        """At once, also in the middle of starting. Then nothing of the old start is left to disturb the next one."""
+        self.cancelled.set()
+        until = time.monotonic() + 30
+        while self.starting and time.monotonic() < until:       # it ends by itself, or has become the worker stopped below
+            time.sleep(0.05)
         w = self.worker
         if w:
             w.lost_jobs.add(w.current_job)  # makes a running job stop at its next check
@@ -415,21 +420,27 @@ def private_way(url: str) -> bool:
         found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(u.hostname, u.port or 80, type=socket.SOCK_STREAM)}
     except (OSError, ValueError):
         return False
-    return bool(found) and all(a.is_loopback or (any(a in n for n in TAILSCALE) and _on_tailscale()) for a in found)
+    return bool(found) and all(a.is_loopback or _through_tailscale(a) for a in found)
 
 
-def _on_tailscale() -> bool:
-    """Other networks use 100.64.0.0/10 too, so the address alone proves nothing: this PC must have Tailscale's own adapter."""
+def _through_tailscale(to) -> bool:
+    """Would this PC really send to `to` through Tailscale? Other networks use 100.64.0.0/10 too, so its address proves nothing.
+    The system says which of our own addresses it would send from (nothing is sent), and that must be on Tailscale's adapter."""
     import psutil
-    up = {n for n, s in psutil.net_if_stats().items() if s.isup}
+    if not any(to in n for n in TAILSCALE):
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if to.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((str(to), 9))
+            ours = ipaddress.ip_address(s.getsockname()[0].split("%")[0])
+    except (OSError, ValueError):
+        return False
+    if not any(ours in n for n in TAILSCALE):
+        return False
     for name, addresses in psutil.net_if_addrs().items():
-        if name in up and (name.lower().startswith("tailscale") or (sys.platform == "darwin" and name.startswith("utun"))):
-            for a in addresses:
-                try:
-                    if any(ipaddress.ip_address(a.address.split("%")[0]) in n for n in TAILSCALE):
-                        return True
-                except ValueError:
-                    pass                               # a hardware address
+        if name.lower().startswith("tailscale") or (sys.platform == "darwin" and name.startswith("utun")):
+            if any(a.address.split("%")[0] == str(ours) for a in addresses):
+                return True
     return False
 
 
@@ -559,15 +570,8 @@ class Helper:
 
 
 def main() -> None:
-    # Inside the OS sandbox, Shanidar runs `python -I -S script.py ...` (and the self-test, `-c code`). In the packaged
-    # app this program is that Python.
-    if getattr(sys, "frozen", False) and sys.argv[1:3] == ["-I", "-S"]:
-        sys.argv = sys.argv[3:]
-        if sys.argv[0] == "-c":
-            exec(sys.argv[1], {"__name__": "__main__"})
-            return
-        runpy.run_path(sys.argv[0], run_name="__main__")
-        return
+    from shanidar import frozen
+    frozen.start()                          # first: in the packaged app this program is also the Python inside the sandbox
     if len(sys.argv) != 2:
         raise SystemExit("This is a part of the Shanidar app. Open Shanidar instead.")
     home = Path(sys.argv[1]).resolve()

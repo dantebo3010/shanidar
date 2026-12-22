@@ -28,7 +28,7 @@ jobs:
       matrix:
         include:
           - { name: windows, os: windows-latest, bundles: nsis, app: target/release/shanidar-desktop.exe }
-          - { name: macos, os: macos-latest, bundles: "app,dmg", app: target/release/bundle/macos/Shanidar.app/Contents/MacOS/shanidar-desktop }
+          - { name: macos, os: macos-latest, bundles: "app,dmg", app: /Applications/Shanidar.app/Contents/MacOS/shanidar-desktop }
           # The oldest Ubuntu GitHub offers, because an app built there also runs on newer ones.
           - { name: linux, os: ubuntu-22.04, bundles: deb, app: installed }
     env:
@@ -61,8 +61,8 @@ jobs:
       - name: Helper
         run: |
           uv sync --locked
-          uv pip install -r desktop/helper/requirements.txt
-          uv run --no-sync python desktop/helper/build.py desktop/dist     # also builds desktop/speed
+          uv pip install -r packaging/requirements.txt
+          uv run --no-sync python desktop/build.py desktop/dist            # also builds desktop/speed
           SHANIDAR_SPEED_LIB=$(ls target/release/*shanidar_speed.{dll,dylib,so} 2>/dev/null | head -1 || true)
           export SHANIDAR_SPEED_LIB
           uv run --no-sync python -m pytest -q -p no:cacheprovider desktop/helper desktop/speed
@@ -70,6 +70,11 @@ jobs:
       - name: App
         working-directory: desktop/app
         run: npx --yes @tauri-apps/cli@2.13.1 build --bundles ${{ matrix.bundles }} -- --locked
+
+      # Where people put it. It matters: the sandbox hides the home folder, and this build is inside it.
+      - name: Install (macOS)
+        if: runner.os == 'macOS'
+        run: ditto target/release/bundle/macos/Shanidar.app /Applications/Shanidar.app
 
       # Open it, chat, try a Hugging Face model in the system's sandbox, kill it, and check that nothing is left.
       - name: Try the real app (Windows, macOS)

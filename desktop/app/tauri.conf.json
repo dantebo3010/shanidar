@@ -32,7 +32,7 @@
       }
     },
     "resources": {
-      "../dist/shanidar-helper/": "helper/"
+      "../dist/shanidar/": "helper/"
     }
   }
 }

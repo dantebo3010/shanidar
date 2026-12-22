@@ -51,11 +51,10 @@ Closing the app stops everything it started. A second launch brings up the windo
 ## Build
 
 Needs Rust, Node, Python 3.12 with Shanidar's dependencies, and on Windows the C++ Build Tools. Pinned versions: Rust
-crates in `app/Cargo.lock`, `@tauri-apps/cli` 2.13.1, PyInstaller in `helper/requirements.txt`. From the repo folder:
+crates in `app/Cargo.lock`, `@tauri-apps/cli` 2.13.1, PyInstaller in `packaging/requirements.txt`. From the repo folder:
 
 ```
-uv pip install -r desktop/helper/requirements.txt
-uv run --no-sync python desktop/helper/build.py desktop/dist
+uv run --with-requirements packaging/requirements.txt python desktop/build.py desktop/dist
 cd desktop/app
 npx @tauri-apps/cli@2.13.1 build -- --locked
 ```
