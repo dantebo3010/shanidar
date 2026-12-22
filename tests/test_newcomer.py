@@ -237,3 +237,47 @@ def test_invites_come_as_links(env, monkeypatch, capsys):
     cli.main(["--url", "https://group.example", "admin", "invite", "--count", "2", "--pilot", "Club"])
     out = capsys.readouterr().out
     assert len(re.findall(r"https://group\.example/\?invite=[A-Z0-9-]{14}", out)) == 2 and "only open on this PC" not in out
+
+
+def test_an_emoji_in_an_answer_never_crashes_the_program():
+    """Output that goes to a file or another program on Windows uses an old encoding."""
+    code = "from shanidar.cli import main as m; m.main(['list']); print('\\U0001f642 done')"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, cwd=ROOT,
+                       env={**os.environ, "PYTHONIOENCODING": "cp1252", "SHANIDAR_RUNNER_HOME": str(ROOT / "does-not-exist")})
+    assert r.returncode == 0 and b"? done" in r.stdout, r.stderr.decode()
+
+
+def test_sandbox_check_downloads_nothing(monkeypatch, capsys):
+    """`docker run` fetches a missing image by itself: up to 2.5 GB that nobody asked for."""
+    from shanidar.cli import main as cli
+    from shanidar.runner import ossandbox, sandbox
+    from shanidar.worker import probe
+    ran = []
+    monkeypatch.setattr(probe, "docker_info", lambda: {"isolation": "vm", "docker_gpu": False, "isolation_detail": "x"})
+    monkeypatch.setattr(ossandbox, "selftest", lambda: {"ok": True, "checks": {}})
+    monkeypatch.setattr(sandbox, "_docker", lambda *a, **k: ran.append(a) or subprocess.CompletedProcess(a, 1, "", "no such image"))
+    cli.main(["sandbox", "check"])
+    assert "not downloaded, so not checked" in capsys.readouterr().out and all(a[:2] == ("image", "inspect") for a in ran)
+    with pytest.raises(sandbox.SandboxError):
+        sandbox.egress_blocked("img", [])
+    assert ran[-1][:4] == ("run", "--rm", "--pull", "never")
+
+
+def test_worker_join_and_start_from_the_command_line(tmp_path, monkeypatch):
+    from shanidar.cli import main as cli
+    from shanidar.cli import worker_cmd
+    seen = []
+    monkeypatch.setattr(agent, "main", seen.append)
+    home = tmp_path / "w"
+    with pytest.raises(SystemExit, match="hasn't joined"):
+        cli.main(["worker", "start", "--home", str(home)])
+    with pytest.raises(SystemExit, match="join code is needed"):
+        cli.main(["--url", "https://g.example", "worker", "join", "--home", str(home)])
+    cli.main(["--url", "https://g.example", "worker", "join", "--home", str(home), "--code", "A-B-C", "--account", "sara"])
+    assert seen[0] == ["--url", "https://g.example", "--home", str(home), "--join", "A-B-C", "--register-only", "--account", "sara"]
+    assert limits.load(home)[0].max_ram_gb                              # limits first, so even the first message respects them
+    (home / "worker.json").write_text(json.dumps({"url": "https://g.example", "token": "t", "worker_id": 1}))
+    cli.main(["worker", "start", "--home", str(home)])
+    assert seen[1] == ["--url", "https://g.example", "--home", str(home), "--auto-pause"]
+    with pytest.raises(SystemExit, match="already joined"):
+        worker_cmd.agent_args("join", home, "https://g.example", "A-B-C", None, None)

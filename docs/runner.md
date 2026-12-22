@@ -1,5 +1,7 @@
 # Shanidar's model runner
 
+Installing the `shanidar` command: [cli.md](cli.md).
+
 Shanidar can run open models itself, without Ollama. It uses llama.cpp's own `llama-server`: upstream builds,
 MIT-licensed, pinned to one release. Shanidar doesn't contain its own inference code. Ollama keeps working as an
 optional second engine for PCs that already have it.

@@ -26,12 +26,13 @@ import threading
 import time
 from pathlib import Path
 
+from shanidar import frozen
 from shanidar.runner import store
 
 PKG = Path(__file__).resolve().parent
 SYSTEM = platform.system().lower()
 SELFTEST_TTL_S = 7 * 86400
-SELFTEST_VERSION = 2        # raise it when the checks change: a pass saved by an older version no longer counts
+SELFTEST_VERSION = 3        # raise it when the checks change: a pass saved by an older version no longer counts
 
 
 class SandboxUnavailable(Exception):
@@ -40,8 +41,17 @@ class SandboxUnavailable(Exception):
 
 def python_exe() -> Path:
     """The base Python (its real folder, not a junction/symlink): the broker needs only the standard library."""
+    if frozen.packaged():                    # this program plays Python inside the sandbox (shanidar/frozen.py)
+        return Path(sys.executable).resolve()
     base = Path(sys.base_prefix).resolve()
     return base / ("python.exe" if SYSTEM == "windows" else "bin/python3")
+
+
+def own_folders() -> list[Path]:
+    """What every sandboxed process of ours needs to read besides the model and the engine: Python with its library, and the
+    scripts here. The self-test and the engine both use this, so the test can't pass with folders the engine doesn't get."""
+    exe = python_exe()
+    return [exe.parent if SYSTEM == "windows" or frozen.packaged() else exe.parent.parent, PKG]
 
 
 # ---------- Linux: bubblewrap ----------
@@ -186,7 +196,7 @@ def selftest(model_file: Path | None = None) -> dict:
         inbound = SYSTEM == "darwin"     # macOS: the worker connects straight to llama-server, no broker
         proc = launch([str(python_exe()), "-I", "-S", str(PKG / "selftest.py"), str(canary), str(allowed),
                        str(host.getsockname()[1]), *(["inbound"] if inbound else [])],
-                      [python_exe().parent.parent if SYSTEM != "windows" else python_exe().parent, PKG, allowed_dir],
+                      [*own_folders(), allowed_dir],
                       PKG)
         line = _readline(proc, SELFTEST_TIMEOUT_S)          # fail closed if the sandbox never answers
         if inbound and line.strip():

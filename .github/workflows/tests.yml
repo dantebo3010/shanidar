@@ -101,3 +101,50 @@ jobs:
         env:
           SHANIDAR_LIVE_SANDBOX: "1"
         run: uv run pytest tests/test_ossandbox.py -q -p no:cacheprovider -rs -s   # -s: prints MACOS-SANDBOX-REPORT
+
+  # The command line as a newcomer gets it: the one-command installer on a machine without uv, then --help, pull, run, serve, a
+  # model from Hugging Face in the OS sandbox, rm. Then the same with the packaged program, which needs no Python. Nothing is
+  # published or kept.
+  cli:
+    name: command line (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      SHANIDAR_EXPECT_SANDBOX: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: bubblewrap (Linux, CI only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install with the one command (from this commit instead of master)
+        run: |
+          git archive --format=zip --prefix=shanidar-src/ -o "$RUNNER_TEMP/src.zip" HEAD
+          if [ "$RUNNER_OS" = Windows ]; then
+            export SHANIDAR_SOURCE="file:///$(cygpath -m "$RUNNER_TEMP/src.zip")"
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1
+          else
+            SHANIDAR_SOURCE="file://$RUNNER_TEMP/src.zip" sh scripts/install.sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Use it
+        run: uv run --no-project --python 3.12 python scripts/ci_cli_smoke.py "$HOME/.local/bin/shanidar${{ runner.os == 'Windows' && '.exe' || '' }}"
+
+      - name: Package it, and use that
+        run: |
+          uv sync --locked
+          uv run --with-requirements packaging/requirements.txt python packaging/build.py dist --helper desktop/helper/helper.py
+          uv run python scripts/ci_cli_smoke.py "dist/shanidar/shanidar${{ runner.os == 'Windows' && '.exe' || '' }}"

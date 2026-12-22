@@ -65,7 +65,7 @@ class OsSandboxEngine(eng.Engine):
         super()._start(name)
 
     def _spawn(self, args: list[str], exe: Path, port: int, model_dirs: list[Path]):
-        read_only = [exe.parent, *model_dirs, ossandbox.python_exe().parent, ossandbox.PKG]
+        read_only = [exe.parent, *model_dirs, *ossandbox.own_folders()]
         if ossandbox.SYSTEM == "darwin":
             # macOS: the profile lets llama-server accept the worker's connection on localhost and nothing else
             proc = ossandbox.launch(args, read_only, exe.parent, stderr=subprocess.PIPE)

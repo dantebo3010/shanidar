@@ -84,7 +84,7 @@ def egress_blocked(image: str, runtime: list[str]) -> bool:
     """Try to open connections to the internet from a container on our network: they must all fail."""
     script = "; ".join(f"(timeout 3 bash -c 'exec 3<>/dev/tcp/{h}/{p}' 2>/dev/null && echo OPEN) || true"
                        for h, p in EGRESS_PROBES)
-    r = _docker("run", "--rm", "--network", NETWORK, "--log-driver", "none", *runtime,
+    r = _docker("run", "--rm", "--pull", "never", "--network", NETWORK, "--log-driver", "none", *runtime,
                 "--entrypoint", "/bin/bash", image, "-c", script, check=False, timeout=120)
     if r.returncode != 0 and "OPEN" not in r.stdout:
         raise SandboxError(f"could not run the network check: {(r.stderr or '').strip()[:200]}")

@@ -20,6 +20,26 @@ def _settings(home: Path) -> dict:
         return {}
 
 
+def agent_args(action: str, home: Path, url: str, code: str | None, account: str | None, name: str | None) -> list[str]:
+    """`shanidar worker join|start` in terms of the worker program. The installers' start-worker does the same."""
+    joined = _settings(home).get("token")
+    if action == "start":
+        if not joined:
+            raise SystemExit("This PC hasn't joined a group yet: shanidar --url https://... worker join --code ABCD-EFGH-JKMN")
+        return ["--url", _settings(home)["url"], "--home", str(home), "--auto-pause"]
+    if joined:
+        raise SystemExit(f"This PC has already joined ({_settings(home).get('url')}). Start it with: shanidar worker start. To join "
+                         "another group: shanidar worker leave")
+    if not code:
+        raise SystemExit("A join code is needed: --code ABCD-EFGH-JKMN (ask the person who runs the group)")
+    import psutil
+
+    from shanidar.worker.limits import write_default
+    write_default(home, psutil.cpu_count(logical=False) or 1, psutil.virtual_memory().total / 2**30)
+    return ["--url", url, "--home", str(home), "--join", code, "--register-only", *(["--account", account] if account else []),
+            *(["--name", name] if name else [])]
+
+
 def ai_jobs_line(cfg: dict, docker="probe") -> str:
     """Whether this PC can take AI jobs from other people, and why not if it can't."""
     try:

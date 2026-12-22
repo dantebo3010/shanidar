@@ -450,8 +450,7 @@ def test_live_broker_inside_the_sandbox(real_home):
     (folder / "fake_llama.py").write_text(FAKE_SERVER)
     py = str(ossandbox.python_exe())
     proc = ossandbox.launch([py, "-I", "-S", str(ossandbox.PKG / "broker.py"), py, str(folder / "fake_llama.py")],
-                            [folder, ossandbox.python_exe().parent if ossandbox.SYSTEM == "windows"
-                             else ossandbox.python_exe().parent.parent, ossandbox.PKG], folder)
+                            [folder, *ossandbox.own_folders()], folder)
     tunnel = relay.Tunnel(proc.stdin, proc.stdout)
     try:
         try:
@@ -720,6 +719,49 @@ def test_each_retry_gpu_clears_its_own_record(monkeypatch, capsys):
     monkeypatch.setattr(eng.Engine, "ensure", lambda self, m: "http://127.0.0.1:1")
     runner_cli.run("gemma3:4b", inp=io.StringIO("/exit\n"), out=io.StringIO(), retry_gpu=True)
     assert not eng.gpu_failures() and eng.gpu_failures(eng.SANDBOX_FAILURES)["gemma3:4b"]["error"] == "boxed"
+
+
+@pytest.mark.parametrize("system,packaged", [("linux", False), ("windows", False), ("linux", True), ("windows", True)])
+def test_the_selftest_and_the_engine_get_the_same_folders(monkeypatch, tmp_path, system, packaged):
+    """2026-12-22: on Linux the engine got only Python's bin folder, so the self-test passed and every real job failed."""
+    from shanidar import frozen
+    monkeypatch.setattr(ossandbox, "SYSTEM", system)
+    monkeypatch.setattr(frozen, "packaged", lambda: packaged)
+    seen = []
+
+    def fake_launch(command, read_only, cwd, writable=None, stderr=None):
+        seen.append([Path(p) for p in read_only])
+        raise ossandbox.SandboxUnavailable("only looking")
+    monkeypatch.setattr(ossandbox, "launch", fake_launch)
+    ossandbox.selftest()
+    exe = tmp_path / "llama-server"
+    with pytest.raises(ossandbox.SandboxUnavailable):
+        os_engine.OsSandboxEngine(idle_s=0)._spawn([str(exe)], exe, 1, [])
+    own = ossandbox.own_folders()
+    assert all(f in seen[0] and f in seen[1] for f in own)
+    library = own[0] / ("Lib" if system == "windows" else "lib")
+    if not packaged and system == ossandbox.platform.system().lower():
+        assert (library / "os.py").exists() or list(library.glob("python3*/os.py"))              # the library is really in there
+    if packaged:
+        assert own[0] == ossandbox.python_exe().parent == Path(sys.executable).resolve().parent       # never a folder above it
+
+
+@pytest.mark.skipif(not LIVE or ossandbox.SYSTEM != "linux", reason="live llama-server in bubblewrap (Linux)")
+def test_live_llama_server_in_the_linux_sandbox(real_home, monkeypatch):
+    """The pinned engine and a tiny model, on the CPU, through the real bubblewrap and the relay. Downloads about 170 MB."""
+    from shanidar.runner import chat
+    res = ossandbox.selftest()
+    assert res["ok"], res
+    monkeypatch.setattr(ossandbox, "status", lambda run_if_stale=True: res)
+    monkeypatch.setenv("SHANIDAR_LLAMA_BACKEND", "cpu")
+    store.pull("smollm2:135m")
+    e = os_engine.OsSandboxEngine(idle_s=0)
+    try:
+        out = chat.stream_chat(e.ensure("smollm2:135m"), "smollm2:135m", {
+            "messages": [{"role": "user", "content": "Name one colour."}], "options": {"num_predict": 8, "temperature": 0}}, lambda s: None)
+        assert out["message"]["content"].strip()
+    finally:
+        e.stop()
 
 
 def test_nothing_inside_the_sandbox_opens_nul():

@@ -184,6 +184,9 @@ def _plugins(a, http, call) -> None:
 
 def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> None:
     """`client` lets tests drive the CLI against an in-process coordinator."""
+    for stream in (sys.stdout, sys.stderr):          # an answer with an emoji must not crash a program on an older encoding
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     p = argparse.ArgumentParser(prog="shanidar")
     p.add_argument("--url", default=config.SHANIDAR_URL)
     p.add_argument("--key")
@@ -249,8 +252,12 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     tr.add_argument("--epochs", type=int, default=10); tr.add_argument("--epoch-seconds", type=float, default=0)
     tr.add_argument("--lr", type=float, default=0.02); tr.add_argument("--cpus", type=float, default=2)
     tr.add_argument("--private", action="store_true")
-    w = sub.add_parser("worker", help="this PC's worker: status, pause, resume, leave (deregister + delete local data)")
-    w.add_argument("action", choices=["status", "pause", "resume", "leave"])
+    w = sub.add_parser("worker", help="this PC as part of a group: join, start, status, pause, resume, leave")
+    w.add_argument("action", choices=["join", "start", "status", "pause", "resume", "leave"],
+                   help="join: with --code, and --url before 'worker' | start: work until Ctrl+C | leave: deregister, delete local data")
+    w.add_argument("--code", help="join: the join code from the person who runs the group")
+    w.add_argument("--account", help="join: the name you signed up with on the group's web page (asks for the password)")
+    w.add_argument("--name", help="join: what this PC is called in the group")
     w.add_argument("--home", help="worker home dir, if not the default")
     w.add_argument("--yes", action="store_true", help="leave without asking for confirmation")
     w.add_argument("--force", action="store_true", help="leave: delete local data even if the coordinator is unreachable")
@@ -339,10 +346,13 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
                         sys.exit(state["reason"])
                 else:
                     image = sandbox.IMAGES[sandbox.backend_for(d)]
-                    sandbox.ensure_network()
-                    ok = sandbox.egress_blocked(image, ["--runtime", d["vm_runtime"]] if d.get("vm_runtime") else [])
-                    print("Docker sandbox network isolation:",
-                          "OK, it can't reach the internet" if ok else "FAILED: it can reach the internet")
+                    if not sandbox.image_present(image):      # `docker run` would download it, and nobody asked for that
+                        print("Docker sandbox: not downloaded, so not checked (shanidar sandbox pull downloads it)")
+                    else:
+                        sandbox.ensure_network()
+                        ok = sandbox.egress_blocked(image, ["--runtime", d["vm_runtime"]] if d.get("vm_runtime") else [])
+                        print("Docker sandbox network isolation:",
+                              "OK, it can't reach the internet" if ok else "FAILED: it can reach the internet")
         except sandbox.SandboxError as e:
             sys.exit(f"sandbox {a.action} failed: {e}")
         if a.json:
@@ -392,7 +402,10 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
         from shanidar.cli import worker_cmd
         from shanidar.worker.agent import HOME
         home = Path(a.home) if a.home else HOME
-        if a.action == "leave":
+        if a.action in ("join", "start"):
+            from shanidar.worker import agent
+            agent.main(worker_cmd.agent_args(a.action, home, a.url, a.code, a.account, a.name))
+        elif a.action == "leave":
             print(worker_cmd.leave(home, yes=a.yes, force=a.force, http=client))
         else:
             print({"status": worker_cmd.status, "pause": worker_cmd.pause, "resume": worker_cmd.resume}[a.action](home))

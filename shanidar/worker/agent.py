@@ -449,7 +449,7 @@ def sign_in(url: str, name: str, ask=None) -> str:
                      + ("" if r.status_code in (401, 422) else f" (the server said: {r.status_code})"))
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="shanidar worker agent")
     p.add_argument("--url", default=config.SHANIDAR_URL)
     p.add_argument("--home", type=Path, default=HOME, help="separate dir per worker if running several on one PC")
@@ -463,7 +463,7 @@ def main() -> None:
                                                      "(asks for its password)")
     p.add_argument("--print-tag", action="store_true", help="print the label of this worker's containers, and exit")
     p.add_argument("--register-only", action="store_true", help="register/join, write settings, and exit")
-    a = p.parse_args()
+    a = p.parse_args(argv)
     if a.print_tag:
         print(home_tag(a.home))
         return
