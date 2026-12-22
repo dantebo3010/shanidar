@@ -66,6 +66,7 @@ class JobContext:
         self.caps = caps                                   # the sandboxed engine reads isolation / GPU support
         self.limits = worker.limits() if hasattr(worker, "limits") else None
         # someone else's job on a PC the platform doesn't trust: agent code must stay inside a VM sandbox
+        self.owner_job = bool(job.get("owner_job"))
         self.needs_vm_here = not (getattr(worker, "trusted", False) or job.get("owner_job"))
         self.cpu_score = (worker.bench or {}).get("cpu_score", 1.0)
         self.workdir = worker.home / "jobs" / str(job["id"])
@@ -99,7 +100,9 @@ class JobContext:
         self.w.caps_dirty = True
 
     def should_stop(self) -> bool:
-        return self.w.paused or self.job_id in self.w.lost_jobs
+        # the owner is back: other people's long jobs save and go back to the queue; the owner's own carry on
+        return (self.w.paused or self.job_id in self.w.lost_jobs
+                or (getattr(self.w, "auto_reason", None) is not None and not self.owner_job))
 
     def upload_checkpoint(self, data: bytes) -> None:
         r = self.w.http.put(f"/worker/jobs/{self.job_id}/checkpoint", content=data,
@@ -112,6 +115,8 @@ class JobContext:
 
 
 class Worker:
+    auto_reason: str | None = None   # why only the owner's own jobs run right now (they are using the PC), or None
+
     def __init__(self, url: str, home: Path, name: str | None, api_key: str | None,
                  use_gpu: bool | None, job_types: list[str] | None, auto_pause: bool, join_code: str | None = None):
         self.url, self.home = url.rstrip("/"), home.resolve()  # docker bind mounts need absolute paths
@@ -196,14 +201,16 @@ class Worker:
 
     @property
     def paused(self) -> bool:
-        return (paused_flag(self.home).exists() or self.auto_reason is not None
-                or self.outside_hours() is not None)
+        """Takes nothing at all, not even the owner's jobs: the owner said so. (auto_reason is different: while the
+        owner uses the PC, only their own jobs run.)"""
+        return paused_flag(self.home).exists() or self.outside_hours() is not None
 
     def watch_owner(self) -> None:
         while not self.stop.is_set():
-            reason = idle.owner_busy(running_job=self.current_job is not None)
+            reason = (None if self.limits().share_while_in_use
+                      else idle.owner_busy(running_job=self.current_job is not None))
             if reason != self.auto_reason:
-                print(f"[owner] {'pausing: ' + reason if reason else 'owner idle again: resuming'}")
+                print(f"[owner] {reason + ': only your own jobs run now' if reason else 'you are away: sharing again'}")
                 self.auto_reason = reason
             self.stop.wait(2)
 
@@ -249,7 +256,7 @@ class Worker:
     def heartbeat_once(self) -> bool:
         """One heartbeat. Only reads in-memory state (no Ollama/Docker calls), on its own HTTP client with a
         short timeout. Returns True if the coordinator answered."""
-        body = {"paused": self.paused, "low_memory": self.low_memory_reason is not None,
+        body = {"paused": self.paused, "in_use": self.auto_reason is not None, "low_memory": self.low_memory_reason is not None,
                 "memory_note": self.low_memory_reason}
         with self._caps_lock:
             sending_caps = self.caps_unsent and self.latest_caps is not None
@@ -329,7 +336,8 @@ class Worker:
         """Ask for one job and run it. Free memory is measured right before asking and sent along, so the
         coordinator won't hand out a model job to a PC that has just run short."""
         low = self.check_memory() is not None
-        r = self.http.post("/worker/lease", params={"wait": config.LONG_POLL_S, "low_memory": low})
+        r = self.http.post("/worker/lease", params={"wait": config.LONG_POLL_S, "low_memory": low,
+                                                         "in_use": self.auto_reason is not None})
         if r.status_code == 204:
             return
         if r.status_code == 401:  # this PC left (shanidar worker leave) or was removed: stop for good
@@ -338,6 +346,10 @@ class Worker:
             return
         r.raise_for_status()
         job = r.json()
+        if self.auto_reason and not job.get("owner_job"):     # the owner came back during the long poll
+            self.http.post(f"/worker/jobs/{job['id']}/release", json={"error": "the PC's owner is using it"})
+            print(f"   job {job['id']} handed back: {self.auto_reason}")
+            return
         # Memory can drop during the long poll: re-check before starting a STRANGER's model job and hand it
         # straight back (not counted as an attempt). The owner's own jobs always run; work that is already
         # running is never stopped for this.
@@ -394,6 +406,23 @@ def lower_priority() -> str | None:
         return None
 
 
+def sign_in(url: str, name: str, ask=None) -> str:
+    """A key for an account that already exists (made on the web page), so a joining PC belongs to it. The password is
+    asked for here, sent to the coordinator only, and never stored."""
+    import getpass
+    ask = ask or getpass.getpass
+    for left in (2, 1, 0):
+        r = httpx.post(f"{url.rstrip('/')}/auth/login", timeout=20,
+                       json={"name": name, "password": ask(f"Password for {name} (you won't see it while typing): ")})
+        if r.status_code == 200:
+            return r.json()["api_key"]
+        if r.status_code not in (401, 422):       # 422: too short to be a password here, so also wrong
+            break
+        print("Wrong name or password." + (" Try again." if left else ""))
+    raise SystemExit(f"Could not sign in as '{name}'. Check the name on the web page"
+                     + ("" if r.status_code in (401, 422) else f" (the server said: {r.status_code})"))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="shanidar worker agent")
     p.add_argument("--url", default=config.SHANIDAR_URL)
@@ -404,8 +433,12 @@ def main() -> None:
     p.add_argument("--types", help="comma-separated job types to accept, e.g. echo,batch")
     p.add_argument("--auto-pause", action="store_true", help="yield to the owner automatically")
     p.add_argument("--join", metavar="CODE", help="volunteers: join this PC with a code from the coordinator admin")
+    p.add_argument("--account", metavar="NAME", help="with --join: add this PC to the account you made on the web page "
+                                                     "(asks for its password)")
     p.add_argument("--register-only", action="store_true", help="register/join, write settings, and exit")
     a = p.parse_args()
+    if a.join and a.account:
+        a.api_key = sign_in(a.url, a.account)
     w = Worker(a.url, a.home, a.name, a.api_key, False if a.no_gpu else None,
                a.types.split(",") if a.types else None, a.auto_pause, join_code=a.join)
     if a.register_only:

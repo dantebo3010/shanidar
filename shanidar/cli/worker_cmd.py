@@ -69,8 +69,10 @@ def status(home: Path = HOME, docker="probe") -> str:
         reasons.append("paused by you (shanidar worker resume to continue)")
     if not within_hours(lim.hours):
         reasons.append(f"outside your hours {lim.hours}")
-    lines.append("State: " + ("not taking new work: " + "; ".join(reasons) if reasons else "active (taking work)"))
     if cfg.get("token"):
+        lines.append("State: " + ("not taking new work: " + "; ".join(reasons) if reasons
+                                  else "sharing while its start-worker window is open"
+                                  + ("" if lim.share_while_in_use else "; while you use this PC, only your own jobs run")))
         lines.append(ai_jobs_line(cfg, docker))
         gpu = gpu_code_line(cfg, lim, docker)
         if gpu:
@@ -130,4 +132,13 @@ def leave(home: Path = HOME, yes: bool = False, force: bool = False, http: httpx
     msg = f"left: this PC is deregistered and {home} was deleted."
     if left:
         msg += f" Some files are in use and were kept ({len(left)}); stop the worker and delete {home} by hand."
-    return msg + " If the worker program is still running, it stops by itself within a minute."
+    msg += " If the worker program is still running, it stops by itself within a minute."
+    try:                    # `leave` only removes the worker's own folder; say what else is taking up space
+        from shanidar.runner import store
+        big = sum(f.stat().st_size for d in ("models", "llama") for f in (store.HOME / d).rglob("*") if f.is_file())
+        if big > 50 * 2**20:
+            msg += (f"\nStill on this PC: your AI models ({big / 2**30:.1f} GB in {store.HOME}). Keep them to go on using "
+                    "`shanidar run`, or delete that folder.")
+    except OSError:
+        pass
+    return msg

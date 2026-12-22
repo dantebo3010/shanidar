@@ -179,7 +179,7 @@ def test_cli_invite_and_join_code(env, capsys):
             return c.request(method, path, headers=admin, **kw)
     cli.main(["admin", "invite", "--count", "4", "--pilot", "Class 9B"], client=Admin())
     out = capsys.readouterr().out
-    codes = [l for l in out.splitlines() if len(l) == 14 and l.count("-") == 2]
+    codes = [l.split()[0] for l in out.splitlines() if "/?invite=" in l]
     assert len(codes) == 4 and "Class 9B" in out
     assert signup(c, "pupil", codes[2]).json()["pilot"] == "Class 9B"
     cli.main(["admin", "join-code", "--uses", "5", "--pilot", "Class 9B"], client=Admin())

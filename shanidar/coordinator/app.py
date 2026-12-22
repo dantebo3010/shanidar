@@ -16,6 +16,7 @@ import httpx
 
 from shanidar.coordinator import (agents, auth, files, gateway, groups, jobs, leases, ledger, plugins, providers,
                                   history, knowledge, onboarding, pilot, pulls)
+from shanidar.coordinator import scheduler
 from shanidar.coordinator.db import Database, log_event, now, row, tx
 from shanidar.coordinator.storage import Storage
 
@@ -83,10 +84,11 @@ class Heartbeat(BaseModel):
     paused: bool = False
     low_memory: bool = False       # owner's PC is short of RAM: no new model jobs (running work continues)
     memory_note: str | None = Field(None, max_length=200)
+    in_use: bool = False           # its owner is using the PC: only the owner's own jobs
 
 
-def worker_state(paused: bool, low_memory: bool) -> str:
-    return "paused" if paused else "low_memory" if low_memory else "online"
+def worker_state(paused: bool, low_memory: bool, in_use: bool = False) -> str:
+    return "paused" if paused else "in_use" if in_use else "low_memory" if low_memory else "online"
 
 
 class LogLine(BaseModel):
@@ -387,10 +389,10 @@ def _routes(app: FastAPI) -> None:
 
     @app.post("/worker/heartbeat")
     def heartbeat(body: Heartbeat, request: Request, w=Depends(auth.current_worker), conn=Depends(db)):
-        state = worker_state(body.paused, body.low_memory)
+        state = worker_state(body.paused, body.low_memory, body.in_use)
         pilot._ready(request.app.state)
         pilot.record_online(conn, w["id"], now())   # one row per PC per online hour (aggregate stats only)
-        if state != w["state"] and "low_memory" in (state, w["state"]):
+        if state != w["state"] and "low_memory" in (state, w["state"]) and "in_use" not in (state, w["state"]):
             log_event(conn, "low_memory" if state == "low_memory" else "memory_ok", None, w["id"],
                       (body.memory_note or "")[:200])
         with tx(conn):
@@ -402,12 +404,12 @@ def _routes(app: FastAPI) -> None:
 
     @app.post("/worker/lease")
     def lease(w=Depends(auth.current_worker), conn=Depends(db), wait: float = config.LONG_POLL_S,
-              low_memory: bool = False):
+              low_memory: bool = False, in_use: bool = False):
         """Long-poll: returns a job as soon as one fits this worker, or 204 after `wait` seconds.
         `low_memory` is measured by the worker right before asking, so it can't be handed a model job in
         the seconds between two heartbeats."""
-        want = worker_state(False, low_memory)
-        if w["state"] in ("offline", "online", "low_memory") and w["state"] != want:
+        want = worker_state(False, low_memory, in_use)
+        if w["state"] in ("offline", *scheduler.WORKING_STATES) and w["state"] != want:
             with tx(conn):
                 conn.execute("UPDATE workers SET state = ? WHERE id = ?", (want, w["id"]))
         deadline = time.monotonic() + min(wait, 60)

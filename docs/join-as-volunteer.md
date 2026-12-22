@@ -9,12 +9,12 @@ and how to stop at any time.
 - A **join code** from the person who runs your Shanidar group (it looks like `K7QM-4XHT-9PRA`), and the
   group's **address** (for example `https://shanidar.example.net`). A code works once (or a few times, for a
   lab) and expires after a few days.
-- **uv**, a small tool that installs Python programs. The installer tells you how to get it if it's missing.
-- Nothing else to answer other members' AI questions: Shanidar downloads its own checksum-verified llama-server
-  and runs it in your system's sandbox (see "The AI sandbox" below). You choose and download the model.
-- Optional: **Docker** (lets it run sandboxed calculations and agents' code) and **Ollama** (only for your own
-  use; other members' questions never go to it). Without them your PC can still help with light jobs. The
-  installer never installs these for you; it only tells you what's missing and where to get it.
+- **uv**, a small tool that installs Python programs. On Windows: `winget install --id astral-sh.uv -e`, then
+  open a **new** terminal. The installer tells you if it's missing.
+- **Free space:** about 0.2 GB for Shanidar itself. To answer AI questions, also 3.3 GB for the usual model and up
+  to 0.7 GB for the engine (the most on PCs with an NVIDIA card).
+- Optional: **Docker**. You don't need it for AI questions. If it's running, other people's training jobs can run
+  on your PC too (read "What runs on your PC" first).
 
 ## Join in one command
 
@@ -32,26 +32,33 @@ curl -fsSL <ADDRESS>/install/worker.sh -o install-worker.sh
 bash install-worker.sh --url <ADDRESS> --code <YOUR-CODE>
 ```
 
-You can read the installer before running it; it's a plain text file. It:
+You can read the installer before running it; it's a plain text file. It never asks for administrator rights. It:
 
-1. checks what's installed and tells you what's missing;
+1. checks for uv, Docker and your group's address, and tells you what's missing;
 2. downloads Shanidar **from your group's address** into its own folder
-   (Windows: `%LOCALAPPDATA%\Shanidar`, Linux/macOS: `~/.local/share/shanidar`). Nothing is installed
-   system-wide and it never asks for administrator rights;
-3. joins your PC with the code. You get your own Shanidar account; its key is saved in
-   `~/.shanidar/worker/account.key` (keep it private: it lets you use Shanidar yourself);
+   (Windows: `%LOCALAPPDATA%\Shanidar`, Linux/macOS: `~/.local/share/shanidar`);
+3. asks for **your account name** and password, if you already signed up on the web page, so this PC belongs to
+   you there. Press Enter to make a new account instead (its key is saved in `~/.shanidar/worker/account.key`;
+   keep it private). Your password is never stored;
 4. writes a **limits file** you can edit (below);
-5. creates a **start-worker** script. Nothing starts by itself when you log in.
+5. tests the **AI sandbox** built into your system and tells you the result;
+6. offers to download an **AI model**. Without one, your PC answers no AI questions;
+7. creates **start-worker**. Nothing runs until you open it, and nothing starts by itself when you log in.
 
-Then run the `start-worker` script it shows you. While its window is open, your PC is sharing.
+Then open `start-worker` in the folder it shows you. While its window is open, your PC is sharing.
+
+**If something goes wrong** (a mistyped code, no internet), fix it and run the same command again.
+**When your group updates Shanidar**, close the start-worker window and run the installer again with `-Update`
+(Linux/macOS: `--update`) instead of the code.
 
 ## You stay in control
 
 Your PC always comes first:
 
 - The worker runs at **low priority**, so your own programs get the processor first.
-- With `--auto-pause` (the start script uses it), it **stops taking new work as soon as you use the keyboard
-  or mouse**, or when another program (a game, for example) uses the graphics card.
+- **While you use the keyboard or mouse** (and for 2 minutes after), or while another program such as a game uses
+  the graphics card, **nothing from other people starts**. Your own requests still run, so you can chat with your
+  own PC's model on the web page. To help others even while you're at the PC, set `share_while_in_use` to `true`.
 - If your PC is **short of memory**, it stops accepting other people's AI jobs until memory frees up.
 - Jobs already running are allowed to finish or are handed back. Long jobs save their progress first, so
   nothing is lost and another PC continues them.
@@ -67,23 +74,26 @@ text editor; changes apply within seconds, with no restart needed:
   "max_ram_gb": 4,
   "use_gpu": true,
   "hours": "22:00-07:00",
-  "min_free_ram_mb": 1500
+  "min_free_ram_mb": 1500,
+  "share_while_in_use": false
 }
 ```
 
 | Setting | Meaning |
 | --- | --- |
 | `max_cpus` | Processor cores a job may use. Bigger jobs are simply not sent to you. |
-| `max_ram_gb` | Memory a job may use. |
-| `use_gpu` | `false` = never use your graphics card. |
+| `max_ram_gb` | Memory a Docker job may use. (An AI model needs the memory it needs; `min_free_ram_mb` protects you there.) |
+| `use_gpu` | `false` = never use your graphics card, for anyone's work. AI questions then run on the processor, slower. |
 | `hours` | Only take new work in this time window (your local time; may cross midnight). `null` = any time. |
 | `min_free_ram_mb` | Don't start other people's AI jobs when less free memory than this is left. |
+| `share_while_in_use` | `true` = keep helping others while you use the keyboard or mouse. |
 
 If you make a typo, that one setting is ignored and `shanidar worker status` tells you which one.
 
 ### Commands
 
-The installer prints the exact path; on Windows it's `...\Shanidar\venv\Scripts\shanidar.exe`.
+Open a terminal in the install folder and type them with `.\` (Windows) or `./` (Linux/macOS) in front. On Windows:
+`cd $env:LOCALAPPDATA\Shanidar`, then for example `.\shanidar worker status`.
 
 | Command | What it does |
 | --- | --- |
@@ -93,16 +103,18 @@ The installer prints the exact path; on Windows it's `...\Shanidar\venv\Scripts\
 | `shanidar worker leave` | Leave for good. Your PC is removed from the group, its jobs go back to the queue, and its local files (settings, job folders, saved key) are deleted. Your account stays, so you can rejoin later with a new code. |
 
 **To stop for now:** close the start-worker window (or press Ctrl+C). **To uninstall completely:** run
-`shanidar worker leave`, then delete the install folder.
+`shanidar worker leave`, then delete the install folder and the folder `.shanidar` in your user folder (your AI models
+are there, several GB; keep it if you still want to use them yourself).
 
 ## What runs on your PC
 
 - **AI questions** (chat, embeddings, agents' model calls) from other members, but **only inside an AI
   sandbox** (below), with a model you downloaded yourself (`shanidar pull`). Other people's questions never go
   to your own Ollama, or to Shanidar's runner outside the sandbox. Nobody can install models on your PC except you.
-- **Calculations** in a locked **Docker sandbox**, only from images your PC allows (by default just the
-  project's own numerical image). The sandbox has **no network access**, can't see your files (only an
-  empty folder of its own), has no administrator rights, and is capped to your CPU and memory limits.
+- **Only if Docker is running: calculations and training jobs** in locked Docker containers, only from images your
+  PC allows (by default just the project's own numerical image). A container has **no network access**, can't see
+  your files (only an empty folder of its own), has no administrator rights, and is capped to your CPU and memory
+  limits. **These jobs can use an NVIDIA graphics card.** See "Code from other people" for what that means.
 - **Never** private or sensitive work. Your PC joins as an *untrusted volunteer*: work marked private never
   goes to volunteer PCs, and some results are re-checked on trusted machines.
 
@@ -153,9 +165,22 @@ Without either sandbox your PC still helps with other work. It just takes no AI 
 
 ### Code from other people
 
-Calculations and agents' code (Run Python, plugins) from other members run on your PC **only in the VM
-sandbox**, never in the OS sandbox. If your Docker has no virtual-machine layer (plain Docker on Linux), your PC
-takes no one else's agent code.
+This only concerns PCs where **Docker is running**. There are two kinds:
+
+- **Agents' code** (Run Python, plugins an agent starts) runs only in the **VM sandbox**, never in the OS sandbox, and
+  never gets your graphics card. If your Docker has no virtual-machine layer (plain Docker on Linux), your PC takes
+  none of it.
+- **Training and calculation jobs** (Labs, plugins someone runs directly) run in Docker containers and **can use your
+  NVIDIA graphics card**. Their code then reaches your graphics driver, and **that is not a proven security
+  boundary**: a bug in the driver could let a job out of its container. On Windows and Mac, Docker's virtual machine
+  is still in between. **On Linux with plain Docker there is no virtual machine**: the container shares your own
+  system's kernel, which is a thinner wall.
+
+**To say no:**
+- keep them off your graphics card: `"use_gpu": false` in the limits file (AI questions then use the processor too);
+- take none of these jobs at all: don't run Docker while you share.
+
+`shanidar worker status` tells you when this applies to your PC.
 
 ## What the group can see about your PC
 

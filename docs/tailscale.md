@@ -13,38 +13,60 @@ Tailscale puts every machine (this laptop, the gaming PC, later the Xeon and old
    ```
    `serve` is tailnet-only. Never use `tailscale funnel` here — that would publish it to the whole internet.
 
-## 2. Each worker machine
+## 2. Your own machines
 
 1. Install Tailscale and sign in to the **same** tailnet (`winget install --id Tailscale.Tailscale -e`, then `tailscale up`).
-2. Copy the project (or `git clone` it later), then `uv sync`.
-3. Register once against the coordinator URL from step 1:
+2. Copy the project (or `git clone` it), then `uv sync`.
+3. Register once against the coordinator URL from step 1, with the admin key (registered as **trusted**):
    ```powershell
    $env:SHANIDAR_URL = "https://<machine>.<tailnet>.ts.net"
    uv run python -m shanidar.worker.agent --name gaming-pc --api-key <key>
    ```
-   - Your own machines: use the admin key → registered as **trusted**.
-   - Someone else's machine: create them a user (`uv run shanidar add-user alice`) and give them *their* key → registered as an **untrusted volunteer** (no private jobs, credits held until verification).
-4. Optional: `--auto-pause` to yield automatically when the owner uses keyboard/mouse or another program uses the GPU.
+4. Optional: `--auto-pause`: while you use that PC, only your own jobs run on it.
 
-## 3. Lock the tailnet down (do this before any non-owned machine joins)
+## 3. Let members in: share this one machine
 
-Admin console → Access controls. This policy lets volunteer workers reach **only** the coordinator — not each other and not your personal devices. Your own (admin) devices keep full access.
+For other people, use Tailscale's **machine sharing**, not an invitation into your tailnet. (Checked against
+Tailscale's documentation on 2026-12-22; not yet tried with a second person.)
+
+- Tailscale: "Sharing gives the recipient access to only the shared machine in your tailnet, and nothing else."
+- By default a shared machine "can receive incoming connections... but cannot start connections" to them.
+- "Sharing is available for all plans." The member needs a Tailscale account of their own (free) in which they are
+  the owner or an admin, which is the case for a personal account.
+
+**Before you share anything, limit the port.** Shared people should reach the coordinator's web address and not, for
+example, Windows file sharing. In the admin console > Access controls, use rules like these (merge them with any
+you already have, and use the console's preview and tests before saving):
 
 ```jsonc
 {
-  "tagOwners": {
-    "tag:coordinator": ["autogroup:admin"],
-    "tag:worker":      ["autogroup:admin"]
-  },
   "grants": [
-    // your own untagged devices: full access, as today
+    // your own devices: full access, as today
     { "src": ["autogroup:admin"], "dst": ["*"], "ip": ["*"] },
-    // workers may only talk to the coordinator's HTTPS endpoint
-    { "src": ["tag:worker"], "dst": ["tag:coordinator"], "ip": ["tcp:443"] }
+    // people you shared a machine with: only its HTTPS address
+    { "src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:443"] }
   ]
 }
 ```
 
-Then tag machines: coordinator `tailscale up --advertise-tags=tag:coordinator`, workers `tailscale up --advertise-tags=tag:worker` (or tag them in the admin console).
+`"dst": ["*"]` doesn't open your other machines: shared people only ever reach machines you shared with them. If your
+policy still has the rule that lets everyone reach everything, remove it, or it wins over the limit above.
 
-Tailscale only protects the *network path*. Job access is still controlled by the platform's own worker tokens, the private-job → trusted-worker rule, and the Docker sandbox.
+**Then share:** admin console > Machines > the coordinator PC > Share. Send each member their own single-use link
+(unused links expire after 30 days). They must use the **full** name, `https://<machine>.<tailnet>.ts.net`; short names
+don't work across a share. To remove someone: the same page > Revoke.
+
+**Two traps**
+- **Don't tag the coordinator machine.** Tailscale: "A machine cannot be shared with a tag". (An earlier version of
+  this page told you to tag it. That only fits a tailnet without shared members.)
+- **Key expiry.** Check on the Machines page when the coordinator PC's key expires. If that falls inside the pilot,
+  renew it or turn expiry off for that machine, or everyone is cut off that day.
+
+**Test it** with an account that isn't yours before inviting anyone: the web page should open, and nothing else on that
+PC, or on your other devices, should answer.
+
+Tailscale only protects the *network path*. Job access is still controlled by the platform's own worker tokens, the
+private-job rule, and the sandboxes ([isolation.md](isolation.md)).
+
+Sources: [sharing](https://tailscale.com/kb/1084/sharing), [serve](https://tailscale.com/kb/1312/serve),
+[grants](https://tailscale.com/docs/reference/syntax/grants), [tags](https://tailscale.com/kb/1068/tags).

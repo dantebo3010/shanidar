@@ -187,11 +187,20 @@ class Engine:
         self.url: str | None = None
         self.ctx: int | None = None
         self.last_used, self.busy = 0.0, 0
+        self.use_gpu, self.threads = True, None          # the PC owner's limits, see set_limits
         self.lock = threading.RLock()
         self._devices: dict[Path, tuple[float, list[str] | None]] = {}
         self.errors: collections.deque[str] = collections.deque(maxlen=40)  # last stderr lines (never prompts)
         self._watch = threading.Thread(target=self._idle_loop, daemon=True)
         self._watch.start()
+
+    def set_limits(self, use_gpu: bool = True, max_cpus: float | None = None) -> None:
+        """The owner's limits.json. A model already loaded under other limits is stopped, so a change really applies."""
+        new = bool(use_gpu), (max(1, int(max_cpus)) if max_cpus else None)
+        with self.lock:
+            if new != (self.use_gpu, self.threads):
+                self.stop()
+                self.use_gpu, self.threads = new
 
     # -- lifecycle --
     def ensure(self, model: str) -> str:
@@ -214,7 +223,10 @@ class Engine:
         backend = self.backend or store.pick_backend()
         gpu_backend = backend in GPU_BACKENDS and os.environ.get("SHANIDAR_RUNNER_CPU") != "1"
         failed = gpu_failures(self.FAILURES).get(name)
-        if gpu_backend and failed and failed.get("backend") == backend:
+        if gpu_backend and not self.use_gpu:
+            gpu_backend = False
+            self.note = f"{name} runs on the CPU: this PC's owner keeps work off the graphics card (use_gpu: false)"
+        elif gpu_backend and failed and failed.get("backend") == backend:
             gpu_backend = False
             self.note = (f"{name} runs on the CPU: it failed to start on the {backend} GPU {self.WHERE} before "
                          f"({failed.get('error', '')[:120]}). Run `{self.RETRY.format(name=name)}` to try again.")
@@ -276,6 +288,8 @@ class Engine:
                 "--jinja",           # the model's own chat template: tool calls work as the model expects
                 "--no-webui"]
         args += ["-ngl", "999"] if on_gpu else ["-ngl", "0"]   # every layer on the GPU, or none
+        if self.threads:
+            args += ["-t", str(self.threads)]
         if mmproj:
             args += ["--mmproj", str(mmproj)]
         if "embedding" in meta["caps"]:
@@ -306,6 +320,9 @@ class Engine:
         proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                                 encoding="utf-8", errors="replace", cwd=str(exe.parent),
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if os.name == "nt":
+            from shanidar.runner.ossandbox import windows
+            windows.end_with_this_process(proc)
         threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
         return proc, f"http://127.0.0.1:{port}"
 

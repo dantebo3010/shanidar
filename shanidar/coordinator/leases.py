@@ -21,7 +21,7 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
 
         idle = [
             row(r) for r in conn.execute(
-                "SELECT * FROM workers w WHERE state IN ('online', 'low_memory') AND id != ? AND last_poll >= ?"
+                "SELECT * FROM workers w WHERE state IN ('online', 'low_memory', 'in_use') AND id != ? AND last_poll >= ?"
                 " AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.worker_id = w.id AND l.status = 'active')",
                 (me["id"], t - IDLE_POLL_WINDOW_S),
             )
@@ -34,7 +34,7 @@ def try_grant(conn, me: dict, t: float) -> dict | None:
             if me["id"] in (job["requirements"] or {}).get("avoid_workers", []):
                 if online_others is None:
                     online_others = [row(r) for r in conn.execute(
-                        "SELECT * FROM workers WHERE state IN ('online', 'low_memory') AND id != ?", (me["id"],))]
+                        "SELECT * FROM workers WHERE state IN ('online', 'low_memory', 'in_use') AND id != ?", (me["id"],))]
                 if scheduler.defer_to_others(job, me, online_others):
                     continue
             conn.execute(
@@ -106,7 +106,7 @@ def expire(conn, t: float) -> list[int]:
             _requeue_or_fail(conn, lease["job_id"], t, "worker lease expired")
         # workers silent for a while are marked offline even without a lease
         conn.execute(
-            "UPDATE workers SET state = 'offline' WHERE state IN ('online', 'low_memory') AND last_seen < ?",
+            "UPDATE workers SET state = 'offline' WHERE state IN ('online', 'low_memory', 'in_use') AND last_seen < ?",
             (t - 3 * config.LEASE_TTL_S,),
         )
     return [lease["job_id"] for lease in stale]

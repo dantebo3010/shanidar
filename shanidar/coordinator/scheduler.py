@@ -25,7 +25,9 @@ def model_can(caps: dict, model: str, capability: str) -> bool:
 # the owner's own requests. Light work (echo, pulls, small batch jobs) is still taken from anyone.
 MODEL_JOB_TYPES = ("chat", "embed")
 # Worker states in which it takes (some) new work. 'paused' and 'offline' take none.
-WORKING_STATES = ("online", "low_memory")
+# 'in_use': the owner is at the keyboard (or a game uses the GPU). Nothing from other people starts, but the owner's own
+# requests still run: someone chatting on the web page IS using their keyboard.
+WORKING_STATES = ("online", "low_memory", "in_use")
 
 
 def can_answer(job_type: str, model: str, caps: dict, trusted: bool, own_pc: bool) -> bool:
@@ -53,6 +55,9 @@ def feasible(job: dict, worker: dict) -> tuple[bool, str]:
     if worker.get("state") == "low_memory":
         if job["type"] in MODEL_JOB_TYPES and not owners_job(job, worker):
             return False, "worker is low on memory (only its owner's model jobs)"
+    elif worker.get("state") == "in_use":
+        if not owners_job(job, worker):
+            return False, "its owner is using this PC (only the owner's jobs)"
     elif worker.get("state") != "online":
         return False, f"worker is {worker.get('state')}"
     if job["type"] not in caps.get("job_types", []):

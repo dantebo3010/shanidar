@@ -3,25 +3,40 @@
 #   powershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url https://<coordinator> -Code ABCD-EFGH-JKMN
 #
 # What it does (and doesn't):
-#   * checks for uv (Python manager), Ollama (AI models) and Docker (sandboxed jobs) and tells you what is
-#     missing - it never installs system software for you;
+#   * checks for uv (Python manager) and Docker (optional) and tells you what is missing - it never installs
+#     system software for you;
 #   * installs Shanidar into its own folder (default %LOCALAPPDATA%\Shanidar), nothing system-wide;
 #   * joins this PC with your one-time code (as an untrusted volunteer) and writes a limits file you can edit;
+#   * tests the AI sandbox built into Windows, and offers (asks first) to download an AI model;
 #   * does NOT start anything automatically at login; it creates start-worker.cmd for you to run.
+#
+# Later, when your group updates Shanidar: close the start-worker window and run it again with -Url ... -Update.
 param(
     [Parameter(Mandatory = $true)][string]$Url,
-    [Parameter(Mandatory = $true)][string]$Code,
+    [string]$Code = '',
     [string]$Name = $env:COMPUTERNAME,
     [string]$Source = '',   # default: <Url>/install/shanidar.zip, the exact code the coordinator runs
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Shanidar'),
-    [string]$ApiKey = $env:SHANIDAR_API_KEY,   # optional: add this PC to an account you already have
+    [string]$Account = '',  # the name you signed up with on the web page (asked; the password is asked, never stored)
+    [string]$ApiKey = $env:SHANIDAR_API_KEY,   # or: add this PC to that account with an API key
     [string]$WorkerHome = (Join-Path $env:USERPROFILE '.shanidar\worker'),   # this PC's worker settings
-    [ValidateSet('ask', 'yes', 'no')][string]$Sandbox = 'ask'   # download the AI sandbox? (asked, never silent)
+    [string]$Model = 'ask',                                     # download this AI model? ask | no | gemma3:4b ...
+    [ValidateSet('ask', 'yes', 'no')][string]$Sandbox = 'ask',  # only if Windows' own sandbox can't be used: Docker's
+    [switch]$Update                                             # already joined: only install the group's current version
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
 function Have($cmd) { [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
+$CanAsk = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+function Yes($question) { $CanAsk -and ((Read-Host "$question [y/N]") -match '^\s*(y|yes)\s*$') }
+
+# People paste addresses without https://, with a slash, or a whole invite link: keep just the server.
+$Url = $Url.Trim()
+if ($Url -notmatch '^https?://') { $Url = "https://$Url" }
+try { $Url = ([Uri]$Url).GetLeftPart([UriPartial]::Authority) } catch { Say "'$Url' is not a web address." 'Red'; exit 1 }
+if (-not $Code -and -not $Update) { Say 'A join code is needed: -Code ABCD-EFGH-JKMN (ask the person who runs your group).' 'Red'; exit 1 }
 
 Say "Shanidar volunteer setup for '$Name' -> $Url" 'Cyan'
 
@@ -31,80 +46,114 @@ if (-not (Have 'uv')) {
     Say "    winget install --id astral-sh.uv -e        (or see https://docs.astral.sh/uv/)" 'Yellow'
     exit 1
 }
-$ollama = $false
-try { Invoke-WebRequest 'http://127.0.0.1:11434/api/version' -UseBasicParsing -TimeoutSec 3 | Out-Null; $ollama = $true } catch { }
-if ($ollama) { Say "  Ollama: running (this PC can answer AI chat/embedding jobs)" 'Green' }
-elseif (Have 'ollama') { Say "  Ollama: installed but not running - start it from the Start menu to offer AI jobs" 'Yellow' }
-else { Say "  Ollama: not installed - optional; without it this PC only takes non-AI jobs. Get it at https://ollama.com" 'Yellow' }
 $docker = $false
 if (Have 'docker') { try { $docker = [bool](& docker version --format '{{.Server.Version}}' 2>$null) } catch { } }
-if ($docker) { Say "  Docker: running (this PC can take sandboxed batch jobs)" 'Green' }
-else { Say "  Docker: not running - optional; without it this PC takes no batch jobs. https://docs.docker.com/desktop/" 'Yellow' }
+if ($docker) { Say "  Docker: running (other people's training jobs can run on this PC too, in containers without internet)" 'Green' }
+else { Say "  Docker: not running. That's fine: it's optional, and only for other people's training jobs, not for AI questions" }
 try { Invoke-WebRequest "$($Url.TrimEnd('/'))/health" -UseBasicParsing -TimeoutSec 10 | Out-Null; Say "  Coordinator: reachable" 'Green' }
 catch { Say "Cannot reach $Url ($($_.Exception.Message)). Check the address (and Tailscale, if your group uses it)." 'Red'; exit 1 }
 
 # 2. Install into its own folder ----------------------------------------------------------------------------
-if (Test-Path (Join-Path $WorkerHome 'worker.json')) {
-    Say "This PC already has worker settings in $WorkerHome. Run 'shanidar worker leave' first, or pass -WorkerHome <another folder>." 'Red'; exit 1
+$start = Join-Path $InstallDir 'start-worker.cmd'
+$short = Join-Path $InstallDir 'shanidar.cmd'
+$joined = Test-Path (Join-Path $WorkerHome 'worker.json')
+if ($joined -and -not $Update) {
+    Say "This PC has already joined (settings in $WorkerHome)." 'Yellow'
+    Say "  To start sharing:                 $start"
+    Say "  To get the group's newer version: run this again with -Update instead of -Code"
+    Say "  To join again with a new code:    first run  `"$short`" worker leave"
+    exit 1
 }
+if ($Update -and -not $joined) { Say "This PC hasn't joined yet, so there is nothing to update: use -Code." 'Red'; exit 1 }
 if (-not $Source) { $Source = "$($Url.TrimEnd('/'))/install/shanidar.zip" }
 $venv = Join-Path $InstallDir 'venv'
 $py = Join-Path $venv 'Scripts\python.exe'
 New-Item -ItemType Directory -Force $InstallDir | Out-Null
 Say "Installing Shanidar into $InstallDir (uv may download its own Python 3.12 into its cache)..."
-& uv venv $venv --python 3.12 --quiet
-if ($LASTEXITCODE -ne 0) { Say 'Creating the Python environment failed (see above).' 'Red'; exit 1 }
-& uv pip install --python $py --quiet $Source
+# --clear: a first try that stopped halfway (a mistyped code, no internet) must not block the next one
+& uv venv $venv --python 3.12 --quiet --clear
+if ($LASTEXITCODE -ne 0) { Say 'Creating the Python environment failed (see above). If Shanidar is running, close its window first.' 'Red'; exit 1 }
+# refresh: the address stays the same when the group updates, so never reuse an older download
+& uv pip install --python $py --quiet --refresh-package shanidar --reinstall-package shanidar "shanidar @ $Source"
 if ($LASTEXITCODE -ne 0) { Say "Installing from $Source failed (see above)." 'Red'; exit 1 }
+if ($Update) { Say "Updated. Start sharing again: $start" 'Green'; exit 0 }
 
 # 3. Owner limits (first, so the very first capabilities sent already respect them), then join ----------------
 $home_ = $WorkerHome
-& $py -c "import psutil; from pathlib import Path; from shanidar.worker.limits import write_default; print(write_default(Path(r'$home_'), psutil.cpu_count(logical=False) or 1, psutil.virtual_memory().total / 2**30))" | Out-Null
+$env:SHANIDAR_WORKER_HOME = $home_        # paths go through the environment, never into code or a pipe: a Windows
+$env:PYTHONIOENCODING = 'utf-8'           # user name with non-English letters must not break anything
+& $py -c "import os, psutil; from pathlib import Path; from shanidar.worker.limits import write_default; write_default(Path(os.environ['SHANIDAR_WORKER_HOME']), psutil.cpu_count(logical=False) or 1, psutil.virtual_memory().total / 2**30)"
+if ($LASTEXITCODE -ne 0) { Say "Couldn't write the limits file in $home_ (see above)." 'Red'; exit 1 }
+if (-not $Account -and -not $ApiKey -and $CanAsk) {
+    Say ''
+    Say 'Did you already sign up on the web page? Then this PC should belong to that account.' 'Cyan'
+    $Account = (Read-Host 'Your account name (or just press Enter to make a new account)').Trim()
+}
 $joinArgs = @('-m', 'shanidar.worker.agent', '--url', $Url, '--join', $Code, '--name', $Name, '--home', $home_, '--register-only')
-if ($ApiKey) { $joinArgs += @('--api-key', $ApiKey) }
+if ($Account) { $joinArgs += @('--account', $Account) }   # asks for the password itself
+elseif ($ApiKey) { $joinArgs += @('--api-key', $ApiKey) }
 & $py @joinArgs
-if ($LASTEXITCODE -ne 0) { Say 'Joining failed (see the message above). Ask for a new code if yours expired.' 'Red'; exit 1 }
+if ($LASTEXITCODE -ne 0) { Say 'Joining failed (see the message above). Nothing is left running; fix it and run the same command again.' 'Red'; exit 1 }
 
-# 4. Start script -------------------------------------------------------------------------------------------
-$start = Join-Path $InstallDir 'start-worker.cmd'
-Set-Content -Encoding ascii $start "@echo off`r`n`"$py`" -m shanidar.worker.agent --url $Url --home ""$home_"" --auto-pause`r`n"
+# 4. Start script and a short command -----------------------------------------------------------------------
+# Paths are written relative to the script or %USERPROFILE%, so names like C:\Users\<non-English name> survive cmd's old encodings.
+$homeInCmd = if ($home_.StartsWith($env:USERPROFILE + '\')) { '%USERPROFILE%' + $home_.Substring($env:USERPROFILE.Length) } else { $home_ }
+Set-Content -Encoding Oem $start (@('@echo off', 'title Shanidar - close this window to stop sharing',
+    "`"%~dp0venv\Scripts\python.exe`" -m shanidar.worker.agent --url $Url --home `"$homeInCmd`" --auto-pause",
+    'if errorlevel 1 pause') -join "`r`n")
+Set-Content -Encoding Oem $short (@('@echo off', "set `"SHANIDAR_WORKER_HOME=$homeInCmd`"", "set `"SHANIDAR_URL=$Url`"",
+    '"%~dp0venv\Scripts\shanidar.exe" %*') -join "`r`n")
 $cli = Join-Path $venv 'Scripts\shanidar.exe'
 
-# 5. The AI sandbox: other people's AI jobs only ever run inside it ------------------------------------------
+# 5. Where other people's AI questions run: Windows' own sandbox if its self-test passes, else Docker's ------
+Say ''
+Say "Testing this PC's AI sandbox (about 20 seconds)..."
 $state = $null
 try { $state = (& $cli sandbox status --json 2>$null) | ConvertFrom-Json } catch { }
-Say ''
-if ($state -and $state.missing -eq 'image') {
-    $gb = '{0:N1}' -f ($state.image_mb / 1024)
-    Say "AI jobs from other people run on this PC only inside an AI sandbox: llama.cpp in a locked container in" 'Cyan'
-    Say "Docker's virtual machine, with no network and the model read-only. Nothing is kept afterwards." 'Cyan'
-    Say "It needs a one-time download of about $gb GB ($($state.backend) version). Without it this PC still helps with" 'Cyan'
-    Say "other work, but takes no AI chats from others." 'Cyan'
-    $answer = $Sandbox
-    if ($answer -eq 'ask') {
-        if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
-            $answer = if ((Read-Host "Download the AI sandbox now (about $gb GB)? [y/N]") -match '^(y|yes)$') { 'yes' } else { 'no' }
-        } else { $answer = 'no' }
+if ($state -and $state.os_sandbox.ok) {
+    Say '  AI sandbox: ready. It is built into Windows, and the test passed: from inside it there is no internet, no' 'Green'
+    Say '  way back to this PC, and none of your files. Other members'' AI questions only ever run there.' 'Green'
+} elseif ($state) {
+    Say "  Windows' own AI sandbox can't be used on this PC: $($state.os_sandbox.reason)" 'Yellow'
+    if ($state.missing -eq 'image') {
+        $gb = '{0:N1}' -f ($state.image_mb / 1024)
+        Say "  Docker's virtual machine can do it instead, after a one-time download of about $gb GB." 'Cyan'
+        if ($Sandbox -eq 'yes' -or ($Sandbox -eq 'ask' -and (Yes "  Download it now (about $gb GB)?"))) {
+            & $cli sandbox pull
+            if ($LASTEXITCODE -eq 0) { & $cli sandbox check }
+        } else { Say "  Skipped. Any time later: `"$short`" sandbox pull" 'Yellow' }
+    } elseif ($state.missing -ne 'model') {
+        Say '  So this PC takes no AI questions from other members for now. You can still use Shanidar, and run models for yourself.' 'Yellow'
     }
-    if ($answer -eq 'yes') {
-        & $cli sandbox pull
-        if ($LASTEXITCODE -eq 0) { & $cli sandbox check }
-    } else {
-        Say "Skipped. You can do it any time: `"$cli`" sandbox pull" 'Yellow'
-    }
-} elseif ($state -and $state.missing -eq 'vm') {
-    Say "This PC takes no AI jobs from other people: $($state.reason)." 'Yellow'
-} elseif ($state -and $state.missing -eq 'docker') {
-    Say "To take AI jobs from other people later, start Docker Desktop and run: `"$cli`" sandbox pull" 'Yellow'
-}
+} else { Say "  The test didn't finish. Try it later: `"$short`" sandbox check" 'Yellow' }
+
+# 6. A model to answer with -----------------------------------------------------------------------------------
 if ($state -and -not $state.models) {
-    Say "To answer AI questions, download a model, e.g.: `"$cli`" pull gemma3:4b   (3.3 GB)" 'Yellow'
+    if ($Model -eq 'ask') {
+        $Model = 'no'
+        Say ''
+        Say 'To answer AI questions, this PC needs an AI model. gemma3:4b is 3.3 GB, plus up to 0.7 GB for the engine. You can use it too.' 'Cyan'
+        if (Yes 'Download gemma3:4b now (up to 4 GB)?') { $Model = 'gemma3:4b' }
+    }
+    if ($Model -ne 'no') {
+        & $cli pull $Model
+        if ($LASTEXITCODE -ne 0) { Say "The download didn't finish. Try again any time (it continues): `"$short`" pull $Model" 'Yellow' }
+    } else { Say "Until you download one, this PC answers no AI questions: `"$short`" pull gemma3:4b" 'Yellow' }
+}
+if ($docker) {
+    Say ''
+    Say "Good to know: because Docker is running, other people's training jobs can use an NVIDIA graphics card in this PC." 'Yellow'
+    Say 'Their code then reaches your graphics driver, which is not a proven security boundary. To stop that, set' 'Yellow'
+    Say "`"use_gpu`": false in your limits file. The graphics card is then not used for AI questions either." 'Yellow'
 }
 
 Say ''
-Say 'Done. This PC has joined as a volunteer.' 'Green'
-Say "  Start sharing:   $start      (keep that window open; close it to stop)"
-Say "  Your limits:     $home_\limits.json   (CPUs, RAM, GPU on/off, hours - edits apply within seconds)"
-Say "  Status / pause:  `"$cli`" worker status --home `"$home_`"     (also: pause, resume; says if it takes AI jobs)"
-Say "  Leave for good:  `"$cli`" worker leave --home `"$home_`"      (deregisters this PC and deletes its local data)"
-Say "  What runs here and what we can see: $($Url.TrimEnd('/'))/install/guide.md"
+Say 'Done. This PC has joined as a volunteer. Nothing runs until you start it.' 'Green'
+Say "  Start sharing:   open  $start"
+Say '                   Keep its window open; close it to stop.'
+Say "  Your limits:     $home_\limits.json   (processors, memory, graphics card, hours; changes apply in seconds)"
+Say "  Other commands:  cd `"$InstallDir`"   then"
+Say '                     .\shanidar worker status      what this PC is doing, and why'
+Say '                     .\shanidar worker pause       stop taking work (resume: continue)'
+Say '                     .\shanidar worker leave       leave for good'
+Say "  What runs here and what we can see: $Url/install/guide.md"

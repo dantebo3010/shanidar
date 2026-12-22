@@ -191,7 +191,7 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
                "where": {"local": local, "community": community, "provider": provider},
                "where_percent": {"local": pct(local), "community": pct(community), "provider": pct(provider)}},
         "volunteers": {"pcs": len(pcs), "pcs_joined": sum(1 for p in pcs if since <= p["created_at"] < until),
-                       "pcs_online_now": sum(1 for p in pcs if p["state"] in ("online", "low_memory")),
+                       "pcs_online_now": sum(1 for p in pcs if p["state"] in ("online", "low_memory", "in_use")),
                        "pcs_with_ai_sandbox": with_sandbox, "online_hours": online_hours},
         "reliability": {"jobs": one(f"SELECT COUNT(*) {jobs_in}", *uargs, *win),
                         "jobs_moved_after_pc_failure": len(moved), "of_which_succeeded": done(moved),

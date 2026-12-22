@@ -118,6 +118,19 @@ def _no_inherit(h) -> None:
     k32.SetHandleInformation(h, 1, 0)   # HANDLE_FLAG_INHERIT off: this end stays with the worker
 
 
+def end_with_this_process(proc: subprocess.Popen) -> None:
+    """Tie a normal child process to this one: when this process ends in ANY way (its window closed, killed), Windows
+    ends the child too. Otherwise a closed worker window would leave a model running and holding graphics memory."""
+    job = k32.CreateJobObjectW(None, None)
+    info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (k32.SetInformationJobObject(job, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info))
+            and k32.AssignProcessToJobObject(job, wintypes.HANDLE(int(proc._handle)))):
+        proc.job = job          # never closed by us: Windows closes it when this process is gone
+    else:
+        k32.CloseHandle(job)
+
+
 class Sandboxed:
     """Enough of subprocess.Popen for the engine: stdin/stdout pipes, poll(), wait(), terminate(), kill()."""
 

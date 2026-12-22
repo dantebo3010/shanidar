@@ -4,11 +4,13 @@
 #   bash install-worker.sh --url https://<coordinator> --code ABCD-EFGH-JKMN [--name my-pc]
 #
 # What it does (and doesn't):
-#   * checks for uv (Python manager), Ollama (AI models) and Docker (sandboxed jobs) and tells you what is
-#     missing - it never installs system software for you and never uses sudo;
+#   * checks for uv (Python manager) and Docker (optional) and tells you what is missing - it never installs
+#     system software for you and never uses sudo;
 #   * installs Shanidar into its own folder (default ~/.local/share/shanidar), nothing system-wide;
 #   * joins this PC with your one-time code (as an untrusted volunteer) and writes a limits file you can edit;
+#   * tests the AI sandbox built into your system, and offers (asks first) to download an AI model;
 #   * does NOT start anything at login; it creates start-worker.sh for you to run.
+# Later, when your group updates Shanidar: stop the worker and run it again with --url ... --update.
 set -euo pipefail
 
 URL="" CODE="" NAME="$(hostname -s 2>/dev/null || hostname)"
@@ -16,7 +18,10 @@ SOURCE=""   # default: <url>/install/shanidar.zip, the exact code the coordinato
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/shanidar"
 API_KEY="${SHANIDAR_API_KEY:-}"
 WHOME="$HOME/.shanidar/worker"   # this PC's worker settings
-SANDBOX="ask"                    # download the AI sandbox? ask | yes | no (never silent)
+SANDBOX="ask"                    # only if the system's own sandbox can't be used: Docker's? ask | yes | no
+MODEL="ask"                      # download this AI model? ask | no | gemma3:4b ...
+ACCOUNT=""                       # the name you signed up with on the web page (asked; the password too, never stored)
+UPDATE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --url) URL="$2"; shift 2 ;;
@@ -27,14 +32,21 @@ while [ $# -gt 0 ]; do
     --api-key) API_KEY="$2"; shift 2 ;;
     --worker-home) WHOME="$2"; shift 2 ;;
     --sandbox) SANDBOX="$2"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --model) MODEL="$2"; shift 2 ;;
+    --account) ACCOUNT="$2"; shift 2 ;;
+    --update) UPDATE=1; shift ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$URL" ] && [ -n "$CODE" ] || { echo "usage: $0 --url URL --code CODE [--name NAME]" >&2; exit 2; }
+[ -n "$URL" ] && [ -n "$CODE$UPDATE" ] || { echo "usage: $0 --url URL --code CODE [--name NAME]" >&2; exit 2; }
 
 say() { printf '%s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+yes_to() { [ -t 0 ] || return 1; printf '%s [y/N] ' "$1"; read -r REPLY || REPLY=""; case "$REPLY" in y|Y|yes|YES) return 0 ;; esac; return 1; }
+# People paste addresses without https://, with a slash, or a whole invite link: keep just the server.
+case "$URL" in http://*|https://*) ;; *) URL="https://$URL" ;; esac
+URL="$(printf '%s' "$URL" | sed -E 's#^(https?://[^/?\#]+).*#\1#')"
 say "Shanidar volunteer setup for '$NAME' -> $URL"
 
 # 1. Requirements -----------------------------------------------------------------------------------------
@@ -43,17 +55,12 @@ if ! have uv; then
   say "    curl -LsSf https://astral.sh/uv/install.sh | sh        (or: brew install uv)"
   exit 1
 fi
-if curl -fsS -m 3 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
-  say "  Ollama: running (this PC can answer AI chat/embedding jobs)"
-elif have ollama; then
-  say "  Ollama: installed but not running - start it (ollama serve) to offer AI jobs"
-else
-  say "  Ollama: not installed - optional; without it this PC only takes non-AI jobs. https://ollama.com"
-fi
+DOCKER=""
 if have docker && docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
-  say "  Docker: running (this PC can take sandboxed batch jobs)"
+  DOCKER=1
+  say "  Docker: running (other people's training jobs can run on this PC too, in containers without internet)"
 else
-  say "  Docker: not running or no permission - optional; without it this PC takes no batch jobs."
+  say "  Docker: not running. That's fine: it's optional, and only for other people's training jobs, not for AI questions"
 fi
 if ! curl -fsS -m 10 "${URL%/}/health" >/dev/null; then
   say "Cannot reach $URL. Check the address (and Tailscale, if your group uses it)."; exit 1
@@ -61,16 +68,26 @@ fi
 say "  Coordinator: reachable"
 
 # 2. Install into its own folder --------------------------------------------------------------------------
-if [ -f "$WHOME/worker.json" ]; then
-  say "This PC already has worker settings in $WHOME. Run 'shanidar worker leave' first, or pass --worker-home DIR."
+START="$INSTALL_DIR/start-worker.sh"; SHORT="$INSTALL_DIR/shanidar"
+if [ -f "$WHOME/worker.json" ] && [ -z "$UPDATE" ]; then
+  say "This PC has already joined (settings in $WHOME)."
+  say "  To start sharing:                 $START"
+  say "  To get the group's newer version: run this again with --update instead of --code"
+  say "  To join again with a new code:    first run  $SHORT worker leave"
   exit 1
+fi
+if [ -n "$UPDATE" ] && [ ! -f "$WHOME/worker.json" ]; then
+  say "This PC hasn't joined yet, so there is nothing to update: use --code."; exit 1
 fi
 [ -n "$SOURCE" ] || SOURCE="${URL%/}/install/shanidar.zip"
 VENV="$INSTALL_DIR/venv"; PY="$VENV/bin/python"
 mkdir -p "$INSTALL_DIR"
 say "Installing Shanidar into $INSTALL_DIR (uv may download its own Python 3.12 into its cache)..."
-uv venv "$VENV" --python 3.12 --quiet
-uv pip install --python "$PY" --quiet "$SOURCE"
+# --clear: a first try that stopped halfway (a mistyped code, no internet) must not block the next one
+uv venv "$VENV" --python 3.12 --quiet --clear
+# refresh: the address stays the same when the group updates, so never reuse an older download
+uv pip install --python "$PY" --quiet --refresh-package shanidar --reinstall-package shanidar "shanidar @ $SOURCE"
+if [ -n "$UPDATE" ]; then say "Updated. Start sharing again: $START"; exit 0; fi
 
 # 3. Owner limits (first, so the very first capabilities sent already respect them), then join --------------
 "$PY" - "$WHOME" <<'EOF' >/dev/null
@@ -79,57 +96,79 @@ from pathlib import Path
 from shanidar.worker.limits import write_default
 write_default(Path(sys.argv[1]), psutil.cpu_count(logical=False) or 1, psutil.virtual_memory().total / 2**30)
 EOF
+if [ -z "$ACCOUNT$API_KEY" ] && [ -t 0 ]; then
+  say ""
+  say "Did you already sign up on the web page? Then this PC should belong to that account."
+  printf 'Your account name (or just press Enter to make a new account): '; read -r ACCOUNT || ACCOUNT=""
+fi
 JOIN=(-m shanidar.worker.agent --url "$URL" --join "$CODE" --name "$NAME" --home "$WHOME" --register-only)
-[ -n "$API_KEY" ] && JOIN+=(--api-key "$API_KEY")
-"$PY" "${JOIN[@]}" || { say "Joining failed (see above). Ask for a new code if yours expired."; exit 1; }
+if [ -n "$ACCOUNT" ]; then JOIN+=(--account "$ACCOUNT")          # asks for the password itself
+elif [ -n "$API_KEY" ]; then JOIN+=(--api-key "$API_KEY"); fi
+"$PY" "${JOIN[@]}" || { say "Joining failed (see above). Nothing is left running; fix it and run the same command again."; exit 1; }
 
-# 4. Start script -----------------------------------------------------------------------------------------
-START="$INSTALL_DIR/start-worker.sh"
+# 4. Start script and a short command ---------------------------------------------------------------------
 printf '#!/usr/bin/env bash\nexec "%s" -m shanidar.worker.agent --url "%s" --home "%s" --auto-pause\n' "$PY" "$URL" "$WHOME" > "$START"
-chmod +x "$START"
+printf '#!/usr/bin/env bash\nexport SHANIDAR_WORKER_HOME="%s" SHANIDAR_URL="%s"\nexec "%s" "$@"\n' "$WHOME" "$URL" "$VENV/bin/shanidar" > "$SHORT"
+chmod +x "$START" "$SHORT"
 
-# 5. The AI sandbox: other people's AI jobs only ever run inside it ---------------------------------------
-CLI="$VENV/bin/shanidar"
-STATE="$("$CLI" sandbox status --json 2>/dev/null || true)"
+# 5. Where other people's AI questions run: the system's own sandbox if its self-test passes, else a VM --------
+say ""
+say "Testing this PC's AI sandbox..."
+STATE="$("$SHORT" sandbox status --json 2>/dev/null || true)"
 field() { printf '%s' "$STATE" | "$PY" -c "import json,sys
-try: v = json.load(sys.stdin).get('$1')
+try:
+    v = json.load(sys.stdin)
+    for k in '$1'.split('.'): v = v.get(k)
 except Exception: v = None
 print('' if v is None else (len(v) if isinstance(v, list) else v))"; }
-MISSING="$(field missing)"; MB="$(field image_mb)"; BACKEND="$(field backend)"; NMODELS="$(field models)"
-say ""
-if [ "$MISSING" = "image" ]; then
-  GB="$("$PY" -c "print(f'{int(\"$MB\") / 1024:.1f}')")"
-  say "AI jobs from other people run on this PC only inside an AI sandbox: llama.cpp in a locked container in a"
-  say "VM-level sandbox, with no network and the model read-only. Nothing is kept afterwards."
-  say "It needs a one-time download of about $GB GB ($BACKEND version). Without it this PC still helps with other"
-  say "work, but takes no AI chats from others."
-  ANSWER="$SANDBOX"
-  if [ "$ANSWER" = "ask" ]; then
-    ANSWER="no"
-    if [ -t 0 ]; then
-      printf 'Download the AI sandbox now (about %s GB)? [y/N] ' "$GB"; read -r REPLY || REPLY=""
-      case "$REPLY" in y|Y|yes|YES) ANSWER="yes" ;; esac
+MISSING="$(field missing)"; MB="$(field image_mb)"; NMODELS="$(field models)"
+if [ "$(field os_sandbox.ok)" = "True" ]; then
+  say "  AI sandbox: ready. It uses your system's own sandbox, and the test passed: from inside it there is no"
+  say "  internet, no way back to this PC, and none of your files. Other members' AI questions only ever run there."
+elif [ -n "$STATE" ]; then
+  say "  Your system's own AI sandbox can't be used on this PC: $(field os_sandbox.reason)"
+  if [ "$MISSING" = "image" ]; then
+    GB="$("$PY" -c "print(f'{int(\"$MB\") / 1024:.1f}')")"
+    say "  Docker's VM sandbox can do it instead, after a one-time download of about $GB GB."
+    if [ "$SANDBOX" = "yes" ] || { [ "$SANDBOX" = "ask" ] && yes_to "  Download it now (about $GB GB)?"; }; then
+      "$SHORT" sandbox pull && "$SHORT" sandbox check || true
+    else
+      say "  Skipped. Any time later: $SHORT sandbox pull"
     fi
+  elif [ "$MISSING" != "model" ]; then
+    say "  So this PC takes no AI questions from other members for now. You can still use Shanidar, and run models"
+    say "  for yourself."
   fi
-  if [ "$ANSWER" = "yes" ]; then
-    "$CLI" sandbox pull && "$CLI" sandbox check
-  else
-    say "Skipped. You can do it any time: $CLI sandbox pull"
-  fi
-elif [ "$MISSING" = "vm" ]; then
-  say "This PC takes no AI jobs from other people: it has no VM-level sandbox (plain Docker containers only)."
-  say "Installing gVisor (runsc) or Kata Containers for Docker gives it one; run '$CLI sandbox status' afterwards."
-elif [ "$MISSING" = "docker" ]; then
-  say "To take AI jobs from other people later, start Docker and run: $CLI sandbox pull"
+else
+  say "  The test didn't finish. Try it later: $SHORT sandbox check"
 fi
+
+# 6. A model to answer with -------------------------------------------------------------------------------
 if [ -n "$STATE" ] && [ "$NMODELS" = "0" ]; then
-  say "To answer AI questions, download a model, e.g.: $CLI pull gemma3:4b   (3.3 GB)"
+  if [ "$MODEL" = "ask" ]; then
+    MODEL="no"
+    say ""
+    say "To answer AI questions, this PC needs an AI model. gemma3:4b is 3.3 GB, plus up to 0.7 GB for the engine. You can use it too."
+    if yes_to "Download gemma3:4b now (up to 4 GB)?"; then MODEL="gemma3:4b"; fi
+  fi
+  if [ "$MODEL" != "no" ]; then
+    "$SHORT" pull "$MODEL" || say "The download didn't finish. Try again any time (it continues): $SHORT pull $MODEL"
+  else
+    say "Until you download one, this PC answers no AI questions: $SHORT pull gemma3:4b"
+  fi
+fi
+if [ -n "$DOCKER" ] && [ "$(uname -s)" = "Linux" ]; then
+  say ""
+  say "Good to know: because Docker is running, other people's training jobs can run on this PC in containers, and use an"
+  say "NVIDIA graphics card. Containers share your system's kernel, and their code reaches your graphics driver; neither"
+  say "is a proven security boundary. To keep them off the graphics card, set \"use_gpu\": false in your limits file (it"
+  say "is then not used for AI questions either). To take no such jobs at all, stop Docker."
 fi
 
 say ""
-say "Done. This PC has joined as a volunteer."
+say "Done. This PC has joined as a volunteer. Nothing runs until you start it."
 say "  Start sharing:   $START        (Ctrl+C stops it)"
-say "  Your limits:     $WHOME/limits.json  (CPUs, RAM, GPU on/off, hours - edits apply within seconds)"
-say "  Status / pause:  $VENV/bin/shanidar worker status --home \"$WHOME\"   (also: pause, resume; says if it takes AI jobs)"
-say "  Leave for good:  $VENV/bin/shanidar worker leave --home \"$WHOME\"    (deregisters this PC and deletes its local data)"
-say "  What runs here and what we can see: ${URL%/}/install/guide.md"
+say "  Your limits:     $WHOME/limits.json   (processors, memory, graphics card, hours; changes apply in seconds)"
+say "  What it's doing: $SHORT worker status    (also: worker pause, worker resume)"
+say "  Leave for good:  $SHORT worker leave"
+say "  What runs here and what we can see: $URL/install/guide.md"

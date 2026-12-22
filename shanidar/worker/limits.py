@@ -6,7 +6,8 @@ a restart. Everything is optional; a missing or broken file means "no extra limi
   "max_ram_gb": 4,           // memory a job may use
   "use_gpu": true,           // false: this PC never runs work on its graphics card
   "hours": "22:00-07:00",    // only take new work in this local-time window (may wrap past midnight); null = any time
-  "min_free_ram_mb": 1500    // don't start other people's AI jobs when less RAM than this is free
+  "min_free_ram_mb": 1500,   // don't start other people's AI jobs when less RAM than this is free
+  "share_while_in_use": false // true: keep helping others even while you use the keyboard or mouse
 }
 """
 import json
@@ -27,6 +28,7 @@ class Limits:
     use_gpu: bool = True
     hours: str | None = None
     min_free_ram_mb: int | None = None
+    share_while_in_use: bool = False
 
     def problems(self) -> list[str]:
         out = []
@@ -36,6 +38,8 @@ class Limits:
             out.append("max_ram_gb must be a positive number")
         if not isinstance(self.use_gpu, bool):
             out.append("use_gpu must be true or false")
+        if not isinstance(self.share_while_in_use, bool):
+            out.append("share_while_in_use must be true or false")
         if self.hours is not None and parse_hours(self.hours) is None:
             out.append('hours must look like "22:00-07:00" (or null for any time)')
         if self.min_free_ram_mb is not None and not (isinstance(self.min_free_ram_mb, int) and self.min_free_ram_mb >= 0):
@@ -113,7 +117,8 @@ def apply_to_caps(caps: dict, lim: Limits) -> dict:
         caps["ram_gb"] = min(caps.get("ram_gb", 0), lim.max_ram_gb)
     if not lim.use_gpu:
         caps.update(gpu_name=None, vram_gb=0, accelerator="none", docker_gpu=False)
-    caps["owner_limits"] = {k: v for k, v in asdict(lim).items() if v is not None}
+    caps["owner_limits"] = {k: v for k, v in asdict(lim).items()
+                            if v is not None and not (k == "share_while_in_use" and v is False)}
     return caps
 
 

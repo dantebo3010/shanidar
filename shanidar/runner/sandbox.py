@@ -100,7 +100,7 @@ def readiness(docker: dict | None, models: list[str], trusted: bool = False, ima
         if models:
             return {"ready": True, "missing": None, "trusted": False, "models": models, "backend": None,
                     "image_mb": None, "isolation": "os-sandbox", "isolation_detail": "OS sandbox (self-test passed)",
-                    "reason": f"ready: answers others' AI jobs in the OS sandbox, with the full GPU, using "
+                    "reason": f"ready: answers others' AI jobs in the OS sandbox, using "
                               f"{', '.join(models)}"}
         return {"ready": False, "missing": "model", "trusted": False, "models": [], "backend": None, "image_mb": None,
                 "isolation": "os-sandbox", "isolation_detail": "OS sandbox (self-test passed)",

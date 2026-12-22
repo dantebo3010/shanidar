@@ -218,7 +218,11 @@ def model_engine(ctx):
                            ("sandbox", sandbox._SANDBOX)):
         if name != want and existing is not None:
             existing.stop()                       # one model in memory at a time
-    return engines[want](), want
+    e = engines[want]()
+    lim = getattr(ctx, "limits", None)
+    if want != "sandbox" and lim is not None:     # (the Docker engine applies them itself)
+        e.set_limits(lim.use_gpu and getattr(getattr(ctx, "w", None), "use_gpu", True) is not False, lim.max_cpus)
+    return e, want
 
 
 def run_chat(spec: dict, ctx) -> dict:

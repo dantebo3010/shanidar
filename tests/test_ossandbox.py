@@ -410,7 +410,7 @@ def test_routing_picks_the_os_sandbox_and_stops_the_others(monkeypatch):
 
 def test_readiness_with_the_os_sandbox():
     st = sandbox.readiness(None, ["gemma3:4b"], os_sandbox={"ok": True})
-    assert st["ready"] and st["isolation"] == "os-sandbox" and "full GPU" in st["reason"]
+    assert st["ready"] and st["isolation"] == "os-sandbox" and "in the OS sandbox, using gemma3:4b" in st["reason"]
     assert sandbox.readiness(None, [], os_sandbox={"ok": True})["missing"] == "model"
     assert sandbox.readiness(None, ["gemma3:4b"], os_sandbox={"ok": False})["missing"] == "docker"
 

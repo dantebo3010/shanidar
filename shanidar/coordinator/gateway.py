@@ -100,11 +100,11 @@ def fallback_chain(conn, user: dict, model_id: str, body: dict) -> tuple[list[st
 
 def serving(user_id: int | None, private: bool = False) -> tuple[str, tuple]:
     """SQL condition for workers that would run a model job for this user: online PCs, plus the user's OWN
-    PCs that are low on memory (owner first protects owners from strangers' jobs, never from their own).
+    PCs that are low on memory or that they are using right now (owner first protects owners from strangers' jobs, never from their own).
     private: only PCs allowed to see private work, i.e. trusted ones or the user's own (as scheduler.feasible)."""
     if user_id is None:
         return ("state = 'online' AND trusted = 1", ()) if private else ("state = 'online'", ())
-    cond, args = "(state = 'online' OR (state = 'low_memory' AND owner_user_id = ?))", (user_id,)
+    cond, args = "(state = 'online' OR (state IN ('low_memory', 'in_use') AND owner_user_id = ?))", (user_id,)
     if private:
         return cond + " AND (trusted = 1 OR owner_user_id = ?)", args + (user_id,)
     return cond, args
@@ -130,7 +130,7 @@ PRIVATE_SCOPE_KEY = "shanidar_private"
 def low_memory_warning(conn, user_id: int, model: str, job_type: str) -> dict:
     """Header for a local/ request when none of the user's PCs that have the model has memory to spare."""
     have = [w for w in conn.execute("SELECT state, caps FROM workers WHERE owner_user_id = ? AND state IN "
-                                    "('online', 'low_memory')", (user_id,))
+                                    "('online', 'low_memory', 'in_use')", (user_id,))
             if job_type in json.loads(w["caps"]).get("job_types", []) and scheduler.has_model(json.loads(w["caps"]), model)]
     return {"X-Shanidar-Warning": LOW_MEMORY_WARNING} if have and all(w["state"] == "low_memory" for w in have) else {}
 
@@ -490,7 +490,7 @@ def register(app: FastAPI) -> None:
             req["owner_only"] = user["id"]
             if not any(scheduler.has_model(json.loads(w["caps"]), r.model) and "embed" in json.loads(w["caps"]).get("job_types", [])
                        for w in conn.execute("SELECT caps FROM workers WHERE owner_user_id = ? AND state IN "
-                                             "('online', 'low_memory')", (user["id"],))):
+                                             "('online', 'low_memory', 'in_use')", (user["id"],))):
                 return _oai_error(404, f"none of your online machines has '{r.model}' (pull it: shanidar pull {r.model})",
                                   "model_not_found")
         else:
@@ -605,7 +605,7 @@ def register(app: FastAPI) -> None:
         if r.kind == providers.LOCAL:
             req["owner_only"] = user["id"]
             mine = [row(w) for w in conn.execute(
-                "SELECT * FROM workers WHERE owner_user_id = ? AND state IN ('online', 'low_memory')", (user["id"],))]
+                "SELECT * FROM workers WHERE owner_user_id = ? AND state IN ('online', 'low_memory', 'in_use')", (user["id"],))]
             if not any(scheduler.has_model(w["caps"], r.model) for w in mine):
                 if can_skip:
                     return Skip(f"none of your online machines has {r.model}")

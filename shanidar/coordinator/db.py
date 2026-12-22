@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS workers (
     token_hash TEXT UNIQUE NOT NULL,
     trusted INTEGER NOT NULL DEFAULT 0,
     caps TEXT NOT NULL DEFAULT '{}',        -- json: cpu_cores, ram_gb, gpu_name, vram_gb, models, job_types
-    state TEXT NOT NULL DEFAULT 'online',   -- online | low_memory | paused | offline
+    state TEXT NOT NULL DEFAULT 'online',   -- online | low_memory | in_use | paused | offline
     reliability REAL NOT NULL DEFAULT 1.0,  -- 0..1, drops when leases expire
     last_seen REAL,
     last_poll REAL,                         -- when it last asked for work (idle signal)

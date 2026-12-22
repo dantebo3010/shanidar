@@ -254,7 +254,8 @@ def test_worker_pauses_outside_hours_and_uses_the_owners_ram_threshold(tmp_path,
 def test_write_default_limits_is_a_sane_starting_point(tmp_path):
     p = limits.write_default(tmp_path, cpu_cores=8, ram_gb=16)
     d = json.loads(p.read_text())
-    assert d == {"max_cpus": 4, "max_ram_gb": 4.0, "use_gpu": True, "hours": None, "min_free_ram_mb": 1500}
+    assert d == {"max_cpus": 4, "max_ram_gb": 4.0, "use_gpu": True, "hours": None, "min_free_ram_mb": 1500,
+                 "share_while_in_use": False}
     p.write_text('{"max_cpus": 1}')
     limits.write_default(tmp_path, cpu_cores=8, ram_gb=16)            # never overwrites the owner's edits
     assert json.loads(p.read_text()) == {"max_cpus": 1}

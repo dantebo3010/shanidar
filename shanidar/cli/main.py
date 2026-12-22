@@ -334,7 +334,7 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
         except sandbox.SandboxError as e:
             sys.exit(f"sandbox {a.action} failed: {e}")
         if a.json:
-            print(_json.dumps(state))
+            print(_json.dumps({**state, "os_sandbox": {"ok": bool(os_sb.get("ok")), "reason": os_sb.get("reason")}}))
         else:
             print(f"AI jobs from others: {'yes' if state['ready'] else 'not yet'}: {state['reason']}")
             if state.get("isolation"):
@@ -451,9 +451,11 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
             r = call("POST", "/admin/invites", json={"count": a.count, "pilot": a.pilot, "note": a.note,
                                                     "expires_in_days": a.days})
             print(f"{len(r['codes'])} invite code(s) for pilot '{r['pilot']}' (each works once; shown only now):")
-            print("\n".join(r["codes"]))
-            print(f"\nPeople sign up on the web page with one of these codes, or: POST {a.url}/auth/signup "
-                  '{"name": ..., "password": ..., "invite": "<code>"}')
+            print("\n".join(f"{c}   {a.url.rstrip('/')}/?invite={c}" for c in r["codes"]))
+            print("\nSend each person their own link: it opens sign-up with the code filled in.")
+            if "127.0.0.1" in a.url or "localhost" in a.url:
+                print("These links only open on this PC. Put the address members use in place of "
+                      f"{a.url.rstrip('/')} (see docs/pilot.md).")
         elif a.admcmd == "join-code":
             r = call("POST", "/admin/join-codes", json={"uses": a.uses, "pilot": a.pilot, "note": a.note,
                                                        "expires_in_hours": a.hours})

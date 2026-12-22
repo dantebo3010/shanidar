@@ -1,16 +1,98 @@
-# Running a pilot (a class, a lab)
+# Running a pilot (a club, a class, a lab)
+
+For a first pilot of **3 to 5 people**. The host is the person whose PC runs the coordinator.
+
+## How members reach the host's PC
+
+**Recommended: Tailscale machine sharing.** The host shares **one machine** (the coordinator PC) with each member.
+Members don't join the host's private network: Tailscale says sharing gives them "access to only the shared machine
+in your tailnet, and nothing else", and the shared machine can't open connections back to them. It works on every
+plan, including the free one, and can be revoked per person. Set it up once with
+[tailscale.md, section 3](tailscale.md#3-let-members-in-share-this-one-machine).
+
+Inviting members **into** your Tailscale network isn't recommended: they would be on the same network as your other
+devices, so your access rules alone would have to keep them out. Never use Tailscale Funnel: it puts the coordinator
+on the public internet.
+
+## Host checklist
+
+**A day before**
+- [ ] Sharing works: test the address from a phone or PC that is **not** in your own Tailscale account.
+- [ ] Sign-up is by invite only: `$env:SHANIDAR_OPEN_SIGNUP = "0"` in the terminal, before `scripts\start.ps1`.
+- [ ] At least one trusted PC with a model is online (usually the host's own), so the first chat always works.
+- [ ] Do one whole sign-up and one whole PC join yourself, with a spare invite and code.
+
+**Just before**
+- [ ] **Back up:** `shanidar backup --keep 7`, and copy the file to a second disk. It contains secrets
+      ([backup.md](backup.md)). Repeat every day of the pilot.
+- [ ] **Keep the PC awake and plugged in.** If it sleeps, everything stops for everyone. Windows: Settings > System >
+      Power: sleep "Never" while plugged in, and don't close the lid. Postpone Windows updates.
+- [ ] Set `SHANIDAR_URL` to the address members use, then make the links and codes:
 
 ```
-shanidar admin invite --count 30 --pilot "Uni Lab 1"          # 30 one-time sign-up codes (shown once)
-shanidar admin join-code --uses 10 --pilot "Uni Lab 1"         # one code for up to 10 lab PCs to volunteer
-shanidar admin stats --pilot "Uni Lab 1" --since 2026-12-01    # the numbers
+$env:SHANIDAR_URL = "https://<machine>.<tailnet>.ts.net"       # in PowerShell; your admin key in SHANIDAR_API_KEY
+shanidar admin invite --count 5 --pilot "Club pilot"           # one personal sign-up link each (shown once)
+shanidar admin join-code --uses 5 --pilot "Club pilot"         # one code for their PCs
 ```
 
-- **People** sign up on the web page with one of the codes (or `POST /auth/signup` with `"invite"`). Their
-  account is tagged with the pilot's name. A code works once and expires after 30 days (`--days`). It also works
-  when open sign-up is switched off.
-- **Lab PCs** join with the join code (see `docs/join-as-volunteer.md`). The PCs, and the accounts that joining
-  creates, count in the pilot.
+- [ ] Send each member, **privately**: the Tailscale share link, their own sign-up link, the join code, and the
+      member guide below. A sign-up link works once and expires after 30 days; a join code expires after 3 days
+      (`--hours` changes that).
+
+**During**
+- [ ] Look at the **Computers** page: who is online, and in which sandbox.
+- [ ] At a meeting, everyone is using their keyboard, so their PCs only do their own work. To see PCs help each
+      other, leave one alone for 2 minutes, or set `share_while_in_use` to `true` on one.
+- [ ] After you update Shanidar: ask members to close start-worker and run the installer again with `-Update`.
+- [ ] `shanidar admin stats --pilot "Club pilot"` shows the numbers.
+
+**After**
+- [ ] Members run `shanidar worker leave`; you revoke the Tailscale shares.
+
+## Member guide (one page, to send)
+
+> **Welcome to the Shanidar pilot.** Shanidar is a community AI: we lend each other our computers' spare time.
+> You got three things from your host: a Tailscale link, a sign-up link and a join code.
+>
+> **1. Connect (5 minutes).** Install Tailscale from tailscale.com and sign in with your own account (free). Open the
+> Tailscale link from your host and accept. You now reach the host's Shanidar PC and nothing else of theirs.
+>
+> **2. Sign up (1 minute).** Open your sign-up link, choose a name and a password. Try a chat. Don't put anything
+> private in it: community answers run on other members' computers.
+>
+> **3. Share your PC (optional; 5 minutes plus a download of up to 4 GB).** On Windows, open PowerShell:
+>
+> ```
+> winget install --id astral-sh.uv -e
+> ```
+>
+> Close it, open a new one, and run these with your host's address and your join code:
+>
+> ```
+> irm <ADDRESS>/install/worker.ps1 -OutFile install-worker.ps1
+> powershell -ExecutionPolicy Bypass -File install-worker.ps1 -Url <ADDRESS> -Code <JOIN-CODE>
+> ```
+>
+> When it asks for your account name, type the name from step 2. Say yes to the model if you want your PC to answer
+> AI questions. Then open **start-worker** in the folder it shows. Linux or Mac: see the full guide.
+>
+> **What this does to your PC.** Other members' AI questions run in a sandbox that was tested on your PC: no internet,
+> none of your files, nothing kept. While you use your PC, only your own requests run. If Docker is running, other
+> members' training jobs can run too and can use an NVIDIA card; their code then reaches your graphics driver, which
+> isn't a proven security boundary. Close Docker if you don't want that.
+>
+> **Stop any time:** close the start-worker window. To leave for good: `cd $env:LOCALAPPDATA\Shanidar`, then
+> `.\shanidar worker leave`.
+>
+> **Something wrong?** Run `.\shanidar worker status` in that folder and send your host what it says. The full guide
+> is at `<ADDRESS>/install/guide.md`.
+
+## Codes and accounts
+
+- **People** sign up with their link or code (or `POST /auth/signup` with `"invite"`). Their account is tagged with
+  the pilot's name. It also works when open sign-up is switched off.
+- **PCs** join with the join code ([join-as-volunteer.md](join-as-volunteer.md)). A member who types their account
+  name while joining keeps one account; otherwise the PC gets a new account of its own, and both are counted.
 - **Numbers**: `shanidar admin stats` prints them, `--json` gives every figure with its definition, and the web
   page's admin panel shows the same data (`GET /admin/stats`).
 
