@@ -17,7 +17,8 @@ if (-not $uv) {
 Write-Host 'Installing Shanidar...'
 & $uv tool install --quiet --force --refresh-package shanidar --python 3.12 "shanidar @ $source"
 if ($LASTEXITCODE -ne 0) { throw 'Installing Shanidar failed (see above).' }
-if (-not $env:SHANIDAR_NO_PATH) { & $uv tool update-shell 2>$null | Out-Null }
+# Windows PowerShell 5.1 turns what a program writes to stderr into an error, even just "already in PATH"
+if (-not $env:SHANIDAR_NO_PATH) { $ErrorActionPreference = 'Continue'; & $uv tool update-shell 2>$null | Out-Null; $ErrorActionPreference = 'Stop' }
 $bin = (& $uv tool dir --bin).Trim()
 Write-Host ''
 Write-Host "Shanidar is installed in $bin" -ForegroundColor Green
