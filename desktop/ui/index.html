@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shanidar settings</title>
+<style>
+:root { --bg: #FAFAF8; --panel: #FFF; --line: #E4E2DC; --line-2: #CBC8C0; --fg: #17191E; --fg-2: #3F424A; --muted: #5E616A; --key: #C98A1B; --key-text: #8A5C0E; --btn: #17191E; --btn-fg: #FAFAF8; --ok: #2F7A45; --bad: #A83E28; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111215; --panel: #17181C; --line: #26282E; --line-2: #3A3D45; --fg: #ECEAE4; --fg-2: #C5C3BD; --muted: #9B9EA6; --key-text: #DDA03A; --btn: #ECEAE4; --btn-fg: #111215; --ok: #7DBE8E; --bad: #E58A73; color-scheme: dark; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 15px/1.55 "Segoe UI", system-ui, -apple-system, sans-serif; user-select: text; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 28px 24px 40px; }
+header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+header svg { width: 36px; height: 36px; fill: var(--fg); }
+header .k { fill: var(--key); }
+header b { font-size: 18px; letter-spacing: .06em; }
+header .sp { flex: 1; }
+h1 { font-size: 28px; line-height: 1.2; margin: 32px 0 6px; }
+h2 { font-size: 19px; margin: 0; }
+p { margin: 6px 0 0; color: var(--fg-2); }
+.small { font-size: 13.5px; color: var(--muted); }
+button, input { font: inherit; color: inherit; }
+button { min-height: 40px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); cursor: pointer; font-weight: 600; }
+button:hover { border-color: var(--fg); }
+button.main { background: var(--btn); color: var(--btn-fg); border-color: var(--btn); }
+button.link { border: 0; background: none; padding: 0; min-height: 0; text-decoration: underline; font-weight: 400; color: var(--fg-2); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--key); outline-offset: 2px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 24px; }
+@media (max-width: 620px) { .two { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; padding: 22px; margin-top: 18px; }
+.two .card { margin: 0; display: flex; flex-direction: column; }
+.two .card button { margin-top: auto; }
+.two ul { margin: 10px 0 20px; padding-left: 18px; color: var(--fg-2); }
+label { display: block; margin-top: 14px; font-weight: 600; }
+input[type=text], input[type=password] { display: block; width: 100%; height: 42px; margin-top: 4px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); font-weight: 400; }
+label.tick { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 18px; }
+.bad { color: var(--bad); } .ok { color: var(--ok); }
+.model { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; padding: 14px 0; border-top: 1px solid var(--line); align-items: center; }
+.model:first-child { border-top: 0; }
+.model b { font-size: 16px; }
+.model .act { grid-row: 1 / span 2; grid-column: 2; }
+progress { width: 100%; height: 8px; accent-color: var(--key); }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--line-2); margin-right: 6px; }
+.dot.on { background: var(--ok); } .dot.wait { background: var(--key); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <svg viewBox="0 0 256 256" aria-hidden="true"><path d="M74 210V176A54 54 0 0 1 109.25 125.36L96.28 76.95A104 104 0 0 0 24 176V210ZM232 210V176A104 104 0 0 0 159.72 76.95L146.75 125.36A54 54 0 0 1 182 176V210Z"/><path class="k" d="M154.72 56.96A122 122 0 0 0 101.28 56.96L123.6 140.27A36 36 0 0 1 132.4 140.27Z"/></svg>
+    <b>SHANIDAR</b><span class="sp"></span>
+    <button id="open" class="main" hidden>Open Shanidar</button>
+    <button id="quit">Quit</button>
+  </header>
+  <p id="problem" class="bad" role="alert" hidden></p>
+
+  <section id="start" hidden>
+    <h1>How do you want to use Shanidar?</h1>
+    <p>You can change this later.</p>
+    <div class="two">
+      <div class="card"><h2>Use AI on this PC</h2>
+        <ul><li>The AI model runs on this computer.</li><li>Your chats and files stay on it, unless you add an outside AI provider yourself.</li><li>Works without internet once a model is downloaded.</li></ul>
+        <button class="main" id="local">Use AI on this PC</button></div>
+      <div class="card"><h2>Join a group</h2>
+        <ul><li>Use the AI a lab or group has set up.</li><li>You need its address and an account.</li><li>Your chats are stored on the group's server, and whoever runs it could read them.</li></ul>
+        <button id="group">Join a group</button></div>
+    </div>
+  </section>
+
+  <section id="join" hidden>
+    <h1>Join a group</h1>
+    <p>Ask the person who runs the group for its address.</p>
+    <form id="jform" class="card" style="padding-top:8px">
+      <label>Group address<input type="text" id="jurl" placeholder="https://lab.example.org" autocomplete="off" spellcheck="false" required></label>
+      <p class="small bad" id="jhttp" hidden>This address starts with http, so your password isn't encrypted on the way. Continue only on a network you trust, such as your lab's own or a VPN.</p>
+      <label>Name<input type="text" id="jname" autocomplete="off" spellcheck="false" required></label>
+      <label>Password<input type="password" id="jpass" autocomplete="off" required></label>
+      <label class="tick"><input type="checkbox" id="jnew"> I don't have an account in this group yet: make one</label>
+      <label id="jinvl" hidden>Invite code, if you have one<input type="text" id="jinv" autocomplete="off" spellcheck="false"></label>
+      <p class="bad" id="jerr" role="alert" hidden></p>
+      <div class="row"><button class="main" type="submit" id="jgo">Join</button><button type="button" id="jback">Back</button></div>
+    </form>
+  </section>
+
+  <section id="home" hidden>
+    <h1 id="hh"></h1><p id="hp"></p>
+    <div class="card" id="sharing" hidden>
+      <h2>Share this PC <span class="small">(optional)</span></h2>
+      <p><span class="dot" id="sdot"></span><b id="sstate"></b> <span id="swhy"></span></p>
+      <div id="soff">
+        <p>If you turn this on, this PC answers AI questions from other people in the group while you're not using it. It stops when you pause it or close Shanidar, and it never starts by itself.</p>
+        <p>Other people's questions run only in a sandbox that can't see your files or the internet. The questions aren't stored on this PC.</p>
+        <p class="small">For now, sharing is also what lets you use this PC's own models in the group. A setting for only your own work is being built.</p>
+        <div id="scode"><label>Join code<input type="text" id="code" placeholder="From the person who runs the group" autocomplete="off" spellcheck="false"></label>
+        <label>Name for this PC, shown to the group<input type="text" id="pcn" autocomplete="off" spellcheck="false" maxlength="64"></label></div>
+        <div class="row"><button id="share">Start sharing</button></div>
+      </div>
+      <div class="row" id="son" hidden><button id="pause"></button><button id="stop">Stop sharing</button></div>
+      <p class="bad" id="serr" role="alert" hidden></p>
+    </div>
+    <div class="card">
+      <h2 id="mh">Models on this PC</h2>
+      <p class="small" id="mfree"></p>
+      <div id="dl" hidden style="margin-top:14px"><div id="dlt" role="status"></div><progress id="dlp" max="1" aria-label="Download progress"></progress><div class="row" style="margin-top:8px"><button id="dlx">Stop download</button></div></div>
+      <p class="bad" id="merr" role="alert" hidden></p>
+      <div id="models" style="margin-top:8px"></div>
+    </div>
+    <p class="small" style="margin-top:20px">Closing Shanidar stops everything it started. Everything is kept in <span id="folder"></span>. <button class="link" id="change">Change how I use Shanidar</button></p>
+    <div id="sure" class="card" hidden><p><b>Change how you use Shanidar?</b> Your models and the chats on this PC are kept. If you're in a group, you'll need to sign in again.</p><div class="row"><button id="yes">Change</button><button id="no">Cancel</button></div></div>
+  </section>
+</div>
+<script src="control.js"></script>
+</body>
+</html>
