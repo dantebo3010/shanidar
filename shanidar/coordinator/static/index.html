@@ -1020,7 +1020,7 @@ td.what { min-width: 10rem; }
       <section><h3>What runs on your PC</h3><ul>
         <li>AI chats and embeddings from other members, answered by Shanidar’s own checksum-checked AI engine inside a sandbox: an <b>OS sandbox</b> that uses your full graphics card, or a VM sandbox. No network, none of your files, and the model is read-only. Your Ollama is for your own use only.</li>
         <li>Sandboxed jobs such as training runs and plugin scripts, in Docker, with no internet access. They can use your NVIDIA graphics card, so their code reaches your graphics driver, which isn't a proven security boundary.</li>
-        <li>Sandboxed code from agent tasks that don't use anyone's files. Other members' code runs only in the VM sandbox, and without your graphics card; never in the OS sandbox. Nothing is kept afterwards.</li>
+        <li>Code from agent tasks that don't use anyone's files. It runs only in a VM sandbox, without your graphics card, and never in the OS sandbox. Nothing is kept afterwards.</li>
         <li>Only public work. Private files, and agent tasks or plugin runs that use them, never come to volunteer PCs.</li></ul></section>
       <section><h3>What we can't see</h3><ul>
         <li>Your files, browsing, apps, or anything outside the jobs your PC runs.</li>
@@ -1203,7 +1203,7 @@ const pct = a => a == null ? '–' : (a * 100).toFixed(1) + '%';
 const ago = t => { if (!t) return '–'; const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 45 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
 const clock = t => t ? new Date(t * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '';
 const dur = s => s == null || isNaN(s) ? '–' : s < 60 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ' m ' + Math.round(s % 60) + ' s';
-const STATE = { succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['', 'Cancelled'], leased: ['run', 'Running'], running: ['run', 'Running'], queued: ['wait', 'Queued'], released: ['wait', 'Requeued'], online: ['ok', 'Online'], busy: ['run', 'Working'], offline: ['', 'Offline'], paused: ['wait', 'Paused'], connected: ['ok', 'Connected'], low_memory: ['wait', 'Low memory'], left: ['', 'Left'] };
+const STATE = { succeeded: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['', 'Cancelled'], leased: ['run', 'Running'], running: ['run', 'Running'], queued: ['wait', 'Queued'], released: ['wait', 'Requeued'], online: ['ok', 'Online'], busy: ['run', 'Working'], offline: ['', 'Offline'], paused: ['wait', 'Paused'], connected: ['ok', 'Connected'], low_memory: ['wait', 'Low memory'], in_use: ['wait', 'In use'], left: ['', 'Left'] };
 const status = st => { const [c, w] = STATE[st] || ['', st]; return `<span class="status ${c}">${esc(w)}</span>`; };
 const RUNNING = ['leased', 'running', 'queued', 'released'];
 
@@ -1922,7 +1922,7 @@ async function renderNetwork() {
     .sort((a, b) => (a.state === 'left') - (b.state === 'left'));
   wsCache = { at: Date.now(), list: ws };
   const joined = ws.filter(w => w.state !== 'left');
-  const online = ws.filter(w => w.state === 'online' || w.state === 'low_memory'), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
+  const online = ws.filter(w => ['online', 'low_memory', 'in_use'].includes(w.state)), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
   const vram = gpus.reduce((s, w) => s + (w.caps.vram_gb || 0), 0);
   $('#net-note').hidden = online.length > 0;
   $('#net-stats').innerHTML = `
@@ -1951,7 +1951,7 @@ async function renderNetwork() {
   $('#pull-open').hidden = !pullable.length;
   $('#worker-table').innerHTML = ws.length ? `<thead><tr><th>Computer</th><th>Status</th><th class="hide-sm">Hardware</th><th class="hide-sm hide-md">Runs</th><th class="r">Reliability</th><th class="r hide-sm">Last seen</th>${pullable.length ? '<th class="r"><span class="sr">Actions</span></th>' : ''}</tr></thead><tbody>` +
     ws.map(w => { const rel = Math.round((w.reliability ?? 0) * 100), gpu = w.caps?.gpu_name;
-      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
+      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
     : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
@@ -1962,7 +1962,7 @@ async function renderNetwork() {
 
 /* model downloads */
 let netWorkers = [], pullsTimer = null;
-const canPull = w => ME && w.owner_user_id === ME.id && (w.state === 'online' || w.state === 'low_memory') && (w.caps?.job_types || []).includes('pull');
+const canPull = w => ME && w.owner_user_id === ME.id && ['online', 'low_memory', 'in_use'].includes(w.state) && (w.caps?.job_types || []).includes('pull');
 const fmtBytes = b => b == null ? '' : b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : Math.round(b / 1e3) + ' KB';
 const pullStatus = t => { t = String(t || ''); return /^pulling manifest/.test(t) ? 'Getting ready' : /^pulling /.test(t) ? 'Downloading' : /verifying/.test(t) ? 'Checking the download' : /writing|manifest/.test(t) ? 'Finishing' : t === 'success' ? 'Installed' : t ? sentence(t).slice(0, -1) : 'Waiting for the computer'; };
 async function renderPulls() {
@@ -2392,7 +2392,7 @@ async function workersNow() {
   if (Date.now() - wsCache.at > 15000) { try { wsCache = { at: Date.now(), list: await api('/workers') }; } catch { wsCache.at = Date.now(); } }
   return wsCache.list;
 }
-const isOnline = w => w.state === 'online' || (w.state === 'low_memory' && ME && w.owner_user_id === ME.id);
+const isOnline = w => w.state === 'online' || (['low_memory', 'in_use'].includes(w.state) && ME && w.owner_user_id === ME.id);
 async function batchOnline() { return (await workersNow()).some(w => isOnline(w) && (w.caps?.job_types || []).includes('batch')); }
 document.addEventListener('click', e => { if (e.target.closest('[data-open-share]')) openShare(); });
 
@@ -2558,7 +2558,7 @@ function openShare() {
   $('#share-steps').innerHTML = `
     <li><b>Get a join code.</b> ${ME?.is_admin ? `<span>Create one here; each code can be limited to a number of PCs and expires on its own.</span> <button class="btn sm" type="button" id="share-mk">${ICON('plus')}Create a join code</button>` : '<span>Ask an admin of this Shanidar for one. A code works once (or a few times) and expires.</span>'}</li>
     <li><b>Install the tools.</b> <span><a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener">uv</a> is required. On most PCs, other members’ AI questions are answered in Shanidar’s own OS sandbox, with no Docker needed. <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> runs models for your own use, and <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener">Docker</a> lets your PC run sandboxed code jobs. Both are optional; <code>shanidar worker status</code> says which sandbox your PC uses, and the installer tells you what's missing and never installs system software itself.</span></li>
-    <li><b>Run the installer</b> in a terminal, with your code instead of <code>&lt;CODE&gt;</code>:${installHTML('', 'share')}</li>
+    <li><b>Run the installer</b> in a terminal, with your code instead of <code>&lt;CODE&gt;</code>:${installHTML('', 'share')}<span style="display:block;margin-top:var(--s3)">It asks for your account name and password, so this PC belongs to your account${ME?.name ? ` (<b>${esc(ME.name)}</b>)` : ''}. The password isn’t stored.</span></li>
     <li><b>Start sharing</b> with <code>start-worker</code> in the folder the installer prints. It never starts on its own at login.</li>`;
   wireInstall($('#share-steps'), '');
   $('#share-mk')?.addEventListener('click', () => { shareDlg.close(); openJoinCode(); });
