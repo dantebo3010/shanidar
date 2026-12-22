@@ -2991,6 +2991,10 @@ async function refresh(first) {
   finally { busy = false; }
 }
 setInterval(() => { if (view !== 'chat' && !document.hidden) refresh(); }, 2500);
+// Chat has no regular refresh, so look again for models that just appeared: a PC came online, or a download finished.
+const lookForModels = () => { if (KEY && view === 'chat' && !document.hidden && document.activeElement !== $('#model')) loadModels(true).catch(() => {}); };
+setInterval(() => { if (noModels || !$('#model').options.length) lookForModels(); }, 4000);
+addEventListener('focus', lookForModels);
 setMode(LINK_INVITE && !KEY ? 'signup' : 'login');
 if (LINK_INVITE && !KEY) $('#uinvite').value = LINK_INVITE;
 else if (LINK_INVITE) setTimeout(() => toast('You’re already signed in, so the invite link wasn’t used.'), 800);
