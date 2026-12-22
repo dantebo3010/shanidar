@@ -112,6 +112,29 @@ def test_flaky_network_and_servers_that_ignore_range(tmp_path, monkeypatch):
     assert (tmp_path / "b").read_bytes() == data
 
 
+def test_a_download_server_with_a_bad_moment_is_tried_again(tmp_path, monkeypatch):
+    """GitHub answered 502 once in CI (2026-12-22) and the whole install failed. A 404 is final, though."""
+    monkeypatch.setattr(store.time, "sleep", lambda s: None)
+    data, answers, calls = b"x" * 1000, [502, 429, 200], []
+    sha = hashlib.sha256(data).hexdigest()
+
+    def client(codes):
+        def handler(req):
+            calls.append(codes.pop(0))
+            return httpx.Response(calls[-1], content=data if calls[-1] == 200 else b"")
+        return httpx.Client(transport=httpx.MockTransport(handler))
+    store.fetch("http://x/c", tmp_path / "c", len(data), sha, client=client(answers))
+    assert (tmp_path / "c").read_bytes() == data and calls == [502, 429, 200]
+    calls.clear()
+    with pytest.raises(store.StoreError, match="after 5 tries: HTTP 503"):
+        store.fetch("http://x/d", tmp_path / "d", len(data), sha, client=client([503] * 9))
+    assert len(calls) == 5
+    calls.clear()
+    with pytest.raises(store.StoreError, match="HTTP 404"):
+        store.fetch("http://x/e", tmp_path / "e", len(data), sha, client=client([404] * 9))
+    assert len(calls) == 1
+
+
 def test_archives_cannot_escape_or_link(tmp_path):
     z = tmp_path / "evil.zip"
     with zipfile.ZipFile(z, "w") as f:

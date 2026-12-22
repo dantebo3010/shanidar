@@ -59,6 +59,8 @@ def fetch(url: str, dest: Path, size: int, sha256: str, progress=None, client: h
             with http.stream("GET", url, headers=headers) as r:
                 if r.status_code == 416:      # nothing left to send
                     break
+                if r.status_code == 429 or r.status_code >= 500:   # the server is busy or broken right now: try again
+                    raise httpx.HTTPStatusError(f"HTTP {r.status_code} for {url}", request=r.request, response=r)
                 if r.status_code not in (200, 206):
                     raise StoreError(f"download failed: HTTP {r.status_code} for {url}")
                 if r.status_code == 200 and have:  # the server ignored the range: start again
