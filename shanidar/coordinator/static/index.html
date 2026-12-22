@@ -496,6 +496,28 @@ tr.left-pc td { opacity: .55; }
 @media (max-width: 900px) { .lim.lim-sm { display: block; } }
 
 /* ===== model downloads ===== */
+#us-list { max-height: 360px; overflow-y: auto; }
+.us-find { padding: var(--s3) var(--s4); }
+.us-row { display: flex; gap: 4px var(--s4); align-items: center; justify-content: space-between; padding: 10px var(--s4); border-top: 1px solid var(--line); }
+.us-row > div { min-width: 0; }
+.us-row b { font-weight: 500; overflow-wrap: anywhere; }
+.us-row span { font-size: var(--t-xs); color: var(--muted); }
+.us-row select { width: auto; flex: none; }
+.mm-pc + .mm-pc { border-top: 1px solid var(--line); }
+.mm-h { padding: var(--s3) var(--s4) 0; font-size: var(--t-xs); color: var(--muted); }
+.mm-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s4); align-items: center; padding: var(--s3) var(--s4); }
+.mm-row + .mm-row { border-top: 1px solid var(--line); }
+.mm-row b { font: 500 var(--t-sm) var(--f-mono); overflow-wrap: anywhere; }
+.mm-row .d { font-size: var(--t-xs); color: var(--muted); }
+.mm-row .act { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; justify-content: flex-end; font-size: var(--t-sm); }
+.mm-row .act label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.mm-row .act input { width: auto; height: auto; accent-color: var(--fg); }
+@media (max-width: 560px) { .mm-row { grid-template-columns: minmax(0, 1fr); } .mm-row .act { grid-column: 1; grid-row: auto; justify-content: flex-start; margin-top: 6px; } }
+.lk { border: 1px solid var(--line-2); border-radius: var(--r); padding: var(--s4); display: grid; gap: var(--s2); min-width: 0; }
+.lk b.n { font: 600 var(--t-md) var(--f-mono); overflow-wrap: anywhere; }
+.lk ul { margin: 0; padding-inline-start: 18px; color: var(--fg-2); font-size: var(--t-sm); display: grid; gap: 4px; }
+.lk .no-lic, .mm-row .no-lic { color: var(--bad); font-weight: 600; }
+.lk select { max-width: 100%; }
 .pull-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px var(--s4); align-items: center; padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
 .pull-row:last-child { border-bottom: 0; }
 .pull-row .what b { font: 500 var(--t-sm) var(--f-mono); }
@@ -881,8 +903,9 @@ td.what { min-width: 10rem; }
 
     <section class="view" id="view-network" aria-label="Computers">
       <div class="head"><div><h1>Computers</h1><p>The machines doing the work. Trusted computers are run by Shanidar. Volunteer computers belong to community members and never receive private work.</p></div>
-        <div class="head-actions"><button class="btn" type="button" id="pull-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Download a model</button><button class="btn primary" type="button" id="share-open"><svg class="ico" aria-hidden="true"><use href="#i-pc"/></svg>Share your PC</button></div></div>
+        <div class="head-actions"><button class="btn" type="button" id="pull-open" hidden><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg>Add a model</button><button class="btn primary" type="button" id="share-open"><svg class="ico" aria-hidden="true"><use href="#i-pc"/></svg>Share your PC</button></div></div>
       <p class="note-warn page-note" id="net-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>No computers are online right now. Community chat, experiments and agents wait until one joins. Your own PC and API keys work any time. <button type="button" class="linkish" data-open-share>Share your PC</button></span></p>
+      <p class="note-warn page-note" id="mark-note" hidden><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>For now, volunteers’ computers work only for students and researchers, and your account isn’t marked as one. Your own PC, your own API keys and the group’s trusted computers all work for you. <span id="mark-what"></span></span></p>
       <div class="panel stats" id="net-stats" style="--n:4"></div>
       <div class="panel" id="pilot-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head jc-head"><span>Pilot numbers <span class="faint hide-xs" style="font-weight:400">· admins only</span></span>
@@ -896,6 +919,12 @@ td.what { min-width: 10rem; }
         <div class="runs-head jc-head"><span>Invite codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><button class="btn sm" type="button" id="inv-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New invites</button></div>
         <div id="inv-list"></div>
       </div>
+      <div class="panel" id="us-panel" hidden style="margin-bottom:var(--s5)">
+        <div class="runs-head"><span>Accounts <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span class="faint" id="us-count"></span></div>
+        <p class="pilot-foot" id="us-note"></p>
+        <div class="us-find" id="us-find" hidden><input id="us-q" type="search" placeholder="Find an account" aria-label="Find an account" autocomplete="off"></div>
+        <div id="us-list"></div>
+      </div>
       <div class="panel" id="jc-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head jc-head"><span>Join codes <span class="faint hide-xs" style="font-weight:400">· admins only</span></span><span style="display:flex;gap:var(--s3);align-items:center"><span class="faint" id="jc-count"></span><button class="btn sm" type="button" id="jc-new"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>New code</button></span></div>
         <div id="jc-list"></div>
@@ -903,6 +932,10 @@ td.what { min-width: 10rem; }
       <div class="panel" id="pulls-panel" hidden style="margin-bottom:var(--s5)">
         <div class="runs-head"><span>Model downloads</span><span class="faint" id="pulls-note"></span></div>
         <div id="pulls-list"></div>
+      </div>
+      <div class="panel" id="mm-panel" hidden style="margin-bottom:var(--s5)">
+        <div class="runs-head"><span>Models on your computers</span></div>
+        <div id="mm-list"></div>
       </div>
       <div class="panel"><div class="table-wrap"><table id="worker-table"></table></div></div>
     </section>
@@ -1060,6 +1093,7 @@ td.what { min-width: 10rem; }
       <label class="field full"><span>Pilot</span><input id="inv-pilot" maxlength="60" list="inv-pilots" placeholder="e.g. Uni Lab 1" autocomplete="off"><datalist id="inv-pilots"></datalist><small>A class or lab. Letters, numbers, spaces, dots and dashes.</small></label>
       <label class="field"><span>How many codes</span><input id="inv-count" type="number" min="1" max="500" value="30" inputmode="numeric"></label>
       <label class="field"><span>Expires after</span><select id="inv-days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></label>
+      <label class="field full"><span>These people are</span><select id="inv-mark"><option value="">Choose…</option><option value="student">Students</option><option value="researcher">Researchers</option><option value="none">Neither</option></select><small>Volunteers’ computers work only for students and researchers for now. “Neither” means no access to them. This is your word as the host: Shanidar doesn’t check it.</small></label>
       <label class="field full"><span>Note</span><input id="inv-note" maxlength="200" placeholder="e.g. Intro to AI, spring term" autocomplete="off"><small>Only admins see this.</small></label>
       <p class="err full" id="inv-err" role="alert"></p>
     </div>
@@ -1101,13 +1135,15 @@ td.what { min-width: 10rem; }
 
 <dialog id="pull-dialog" aria-labelledby="pull-title">
   <form id="pull-form" novalidate>
-    <div class="dlg-head"><div><h2 id="pull-title">Download a model</h2><p>Download an open model to your own computers, so they can run it for you and for the community.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="dlg-head"><div><h2 id="pull-title">Add a model</h2><p>Bring any open model in GGUF format to one of your computers. You see what it is before anything is downloaded.</p></div><button class="btn ghost sm" type="button" data-close aria-label="Close"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="dlg-body">
-      <label class="field full"><span>Model</span><input id="pull-model" placeholder="qwen2.5:0.5b" autocomplete="off" spellcheck="false" autocapitalize="none"><small>Use a name from the Ollama library, like <code>llama3.2:3b</code> or <code>qwen2.5:0.5b</code>. Check the size first: large models take a while and use disk space.</small></label>
-      <div class="field full"><span>Download to</span><div id="pull-pcs" style="display:grid;gap:var(--s2)"></div></div>
+      <label class="field full"><span>Your computer</span><select id="pull-pc"></select></label>
+      <label class="field full"><span>Model</span><input id="pull-model" placeholder="hf.co/publisher/model-GGUF" autocomplete="off" spellcheck="false" autocapitalize="none"><small>A name from Shanidar’s list, like <code>gemma3:4b</code>, a Hugging Face model, like <code>hf.co/bartowski/SmolLM2-135M-Instruct-GGUF</code>, or an https link to a .gguf file.</small></label>
+      <p class="full muted" id="pull-wait" role="status" hidden></p>
+      <div class="full" id="pull-found" hidden></div>
       <p class="err full" id="pull-err" role="alert"></p>
     </div>
-    <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit" id="pull-submit">Download</button></div>
+    <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="submit" id="pull-submit">Look it up</button></div>
   </form>
 </dialog>
 
@@ -1180,6 +1216,7 @@ const store = {
 const MARK = () => `<svg class="mark" viewBox="0 0 216 162" aria-hidden="true"><use href="#mark"/></svg>`;
 const ICON = id => `<svg class="ico" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 let KEY = store.get('shanidar_key');
+let ME = null;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + KEY } });
@@ -1311,10 +1348,11 @@ let controller = null;
 const logEl = $('#log'), inner = $('#log-inner');
 const SUGGEST = ['Explain how a neural network learns', 'Write a Python function to remove duplicates', 'Make a 4-week plan to learn statistics', 'What is open-source software?'];
 let noModels = false;
+const MARK_NOTE = 'Volunteers’ computers are only for students and researchers for now.';
 function welcome() {
   if (noModels) {
     inner.innerHTML = `<div class="welcome start">${MARK()}<h1>No AI model is available to you yet</h1>
-      <p>Free chat runs on community computers, and none with a model is online right now. You can start in one of these ways:</p>
+      <p>${ME?.may_use_volunteers === false ? MARK_NOTE + ' You can start in one of these ways:' : 'Free chat runs on community computers, and none with a model is online right now. You can start in one of these ways:'}</p>
       <div class="start-opts">
         <button type="button" data-start="share">${ICON('pc')}<b>Share your PC</b><span>Run free, private models on your own computer, and help others while you're away.</span></button>
         <button type="button" data-start="connections">${ICON('link')}<b>Use your own API key</b><span>OpenAI, Anthropic, Google, OpenRouter and more. The provider bills you.</span></button>
@@ -1325,7 +1363,7 @@ function welcome() {
     inner.querySelector('[data-start="network"]').onclick = () => { location.hash = 'network'; };
     return;
   }
-  inner.innerHTML = `<div class="welcome">${MARK()}<h1>What can I help with?</h1><p>Run a model on <b>your own PC</b>, free and private, or on <b>community computers</b> shared by Shanidar members.</p><div class="suggest">${SUGGEST.map(s => `<button type="button">${esc(s)}</button>`).join('')}</div></div>`;
+  inner.innerHTML = `<div class="welcome">${MARK()}<h1>What can I help with?</h1><p>Run a model on <b>your own PC</b>, free and private, or on ${ME?.may_use_volunteers === false ? 'the group’s <b>trusted computers</b>. ' + MARK_NOTE : '<b>community computers</b> shared by Shanidar members.'}</p><div class="suggest">${SUGGEST.map(s => `<button type="button">${esc(s)}</button>`).join('')}</div></div>`;
   inner.querySelectorAll('.suggest button').forEach(b => b.onclick = () => { $('#prompt').value = b.textContent; autosize(); send(); });
   $('#newchat').hidden = true;
 }
@@ -1428,6 +1466,7 @@ async function gatewayChat(model, messages, onText, signal) {
     }
   }
 }
+const OUTSIDE = /^(hf\.co|url|file)\//;     // how models from outside Shanidar's own list are named
 let modelsLoaded = 0;
 async function loadModels(force) {
   if (!force && Date.now() - modelsLoaded < 30000) return;
@@ -1443,7 +1482,7 @@ async function loadModels(force) {
   let kn = []; try { kn = (await api('/knowledge')).filter(c => c.state === 'ready' || c.files_indexed > 0); } catch {}
   const sel = $('#model'), cur = sel.value || store.get('shanidar_model');
   const order = Object.keys(groups).sort((a, b) => (b.startsWith('Your') - a.startsWith('Your')) || (b.startsWith('Comm') - a.startsWith('Comm')) || a.localeCompare(b));
-  sel.innerHTML = (ms.length ? order.map(g => `<optgroup label="${esc(g)}">${groups[g].map(id => `<option value="${esc(id)}">${esc(id.split('/').slice(1).join('/'))}</option>`).join('')}</optgroup>`).join('') : '<option value="">No models available</option>')
+  sel.innerHTML = (ms.length ? order.map(g => `<optgroup label="${esc(g)}">${groups[g].map(id => `<option value="${esc(id)}">${esc(id.split('/').slice(1).join('/'))}${id.startsWith('community/') && OUTSIDE.test(id.slice(10)) ? ' · not from Shanidar’s list' : ''}</option>`).join('')}</optgroup>`).join('') : '<option value="">No models available</option>')
     + (ms.length && kn.length ? `<optgroup label="Your documents · answers with sources">${kn.map(c => `<option value="knowledge:${c.id}">Knowledge: ${esc(c.name)}</option>`).join('')}</optgroup>` : '');
   if (ms.includes(cur) || kn.some(c => 'knowledge:' + c.id === cur)) sel.value = cur;
   sel.disabled = !ms.length;
@@ -1921,12 +1960,14 @@ async function renderNetwork() {
   const ws = (await api('/workers')).filter(w => w.state !== 'left' || ME?.is_admin || w.owner_user_id === ME?.id)
     .sort((a, b) => (a.state === 'left') - (b.state === 'left'));
   wsCache = { at: Date.now(), list: ws };
-  const joined = ws.filter(w => w.state !== 'left');
-  const online = ws.filter(w => ['online', 'low_memory', 'in_use'].includes(w.state)), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
+  const joined = ws.filter(w => w.state !== 'left' && w.shares !== false), kept = ws.filter(w => w.state !== 'left' && w.shares === false).length;
+  const online = ws.filter(w => ['online', 'low_memory', 'in_use'].includes(w.state) && w.shares !== false), gpus = online.filter(w => w.caps?.gpu_name), busy = online.filter(w => w.busy);
   const vram = gpus.reduce((s, w) => s + (w.caps.vram_gb || 0), 0);
   $('#net-note').hidden = online.length > 0;
+  $('#mark-note').hidden = ME?.may_use_volunteers !== false;
+  $('#mark-what').textContent = ME?.is_admin ? 'You run this group: you can mark accounts, your own too, under Accounts below.' : 'If you are a student or researcher, ask the person who runs this group.';
   $('#net-stats').innerHTML = `
-    <div class="stat"><span class="k">Online</span><span class="v">${online.length}<span class="faint" style="font-size:14px"> of ${joined.length}</span></span></div>
+    <div class="stat"><span class="k">Online</span><span class="v">${online.length}<span class="faint" style="font-size:14px"> of ${joined.length}${kept ? ` · ${kept} not shared` : ''}</span></span></div>
     <div class="stat"><span class="k">Working now</span><span class="v">${busy.length}</span></div>
     <div class="stat"><span class="k">GPUs online</span><span class="v">${gpus.length}</span></div>
     <div class="stat"><span class="k">GPU memory</span><span class="v">${vram ? +vram.toFixed(1) + ' GB' : '–'}</span></div>`;
@@ -1937,7 +1978,8 @@ async function renderNetwork() {
     if (c.os) bits.push(`<span class="faint">${esc({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', macos: 'macOS' }[String(c.os).toLowerCase()] || c.os)}</span>`);
     // Code jobs: c.isolation ("vm" | "container"). AI jobs from others: c.isolation_ai ("os-sandbox" | "vm" | "none").
     if (c.isolation) { const iso = String(c.isolation).toLowerCase(); bits.push(`<span class="chip" title="${esc(c.isolation_detail || 'How this PC isolates other people’s code jobs')}">Code: ${esc(iso === 'vm' ? 'VM sandbox' : iso === 'container' ? 'container' : c.isolation)}</span>`); }
-    if (!w.trusted && w.state !== 'left') {
+    if (w.state !== 'left' && w.shares === false) bits.push(`<span class="chip off-chip" title="Its owner keeps this computer for their own jobs. Nobody else’s work runs on it.">${w.owner_user_id === ME?.id ? 'Only for you' : 'Only for its owner'}</span>`);
+    else if (!w.trusted && w.state !== 'left') {
       const ai = c.ai_sandbox, kind = c.isolation_ai || (c.sandbox_engine ? 'vm' : 'none');   // older workers report only sandbox_engine
       const models = (ai?.models || c.sandbox_engine?.models || []).join(', ') || 'none yet';
       if (kind === 'os-sandbox') bits.push(`<span class="chip ok-chip" title="${esc('Answers other people’s AI jobs with Shanidar’s pinned llama-server in an OS sandbox: no network, none of the owner’s files, model read-only. An OS sandbox is strong but weaker than a VM; it’s used for AI jobs only. Models: ' + models)}">AI jobs: OS sandbox (${ai?.gpu ? 'full GPU' : 'CPU only'})</span>`);
@@ -1951,12 +1993,13 @@ async function renderNetwork() {
   $('#pull-open').hidden = !pullable.length;
   $('#worker-table').innerHTML = ws.length ? `<thead><tr><th>Computer</th><th>Status</th><th class="hide-sm">Hardware</th><th class="hide-sm hide-md">Runs</th><th class="r">Reliability</th><th class="r hide-sm">Last seen</th>${pullable.length ? '<th class="r"><span class="sr">Actions</span></th>' : ''}</tr></thead><tbody>` +
     ws.map(w => { const rel = Math.round((w.reliability ?? 0) * 100), gpu = w.caps?.gpu_name;
-      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
+      return `<tr class="${w.state === 'left' ? 'left-pc' : ''}"><td><div class="mach"><span class="ib">${ICON(gpu ? 'gpu' : 'cpu')}</span><span><b>${esc(w.name)}</b><span>Computer ${w.id} · ${w.shares === false ? 'Not shared' : w.trusted ? 'Trusted' : 'Volunteer'}</span>${limitsText(w.caps?.owner_limits) ? `<span class="lim lim-sm">${esc(limitsText(w.caps.owner_limits))}</span>` : ''}</span></div></td><td>${status(w.state === 'online' && w.busy ? 'busy' : w.state)}${w.state === 'low_memory' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Not sharing AI jobs</div>' : w.state === 'in_use' ? '<div class="faint" style="font-size:var(--t-xs);margin-top:3px;white-space:nowrap">Owner’s jobs only</div>' : ''}</td><td class="hide-sm">${hw(w)}</td><td class="hide-sm hide-md faint">${esc((w.caps?.job_types || []).join(', ') || '–')}</td><td class="r"><span class="rel"><span class="num">${rel}%</span><span class="bar"><span style="width:${rel}%"></span></span></span></td><td class="r hide-sm faint" style="white-space:nowrap">${ago(w.last_seen)}</td>${pullable.length ? `<td class="r">${canPull(w) ? `<button class="btn ghost sm" type="button" data-pull="${w.id}" title="Download a model to ${esc(w.name)}">${ICON('down')}<span class="hide-sm">Model</span></button>` : ''}</td>` : ''}</tr>`; }).join('') + '</tbody>'
     : `<tbody><tr class="blank"><td><div class="empty">${MARK()}<h3>No computers yet</h3><p>Share a PC to start: it takes a join code and one command.</p><button class="btn primary" type="button" data-share-empty>${ICON('pc')}Share your PC</button></div></td></tr></tbody>`;
   $$('#worker-table [data-pull]').forEach(b => b.onclick = () => openPull(+b.dataset.pull));
   $('#worker-table [data-share-empty]')?.addEventListener('click', openShare);
   await renderJoinCodes();
-  renderPilot(); renderInvites();
+  renderPilot(); renderInvites(); renderAccounts();
+  await renderMine();
   await renderPulls();
 }
 
@@ -1991,36 +2034,125 @@ async function renderPulls() {
     catch (e) { b.disabled = false; toast(sentence(e.message), true); }
   });
   const justDone = recent.some(x => x.state === 'succeeded' && now - (x.finished_at || 0) < 10);
-  if (justDone) loadModels(true).catch(() => {});
+  if (justDone) { loadModels(true).catch(() => {}); renderMine(); }
   clearTimeout(pullsTimer);
   if (active.length && view === 'network') pullsTimer = setTimeout(() => { if (view === 'network' && !document.hidden) renderPulls(); }, 1000);
 }
 const pullDlg = $('#pull-dialog');
 pullDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => pullDlg.close());
-function openPull(onlyId) {
-  const mine = netWorkers.filter(canPull);
-  $('#pull-pcs').innerHTML = mine.map(w => `<label class="pc-check"><input type="checkbox" value="${w.id}" ${!onlyId || onlyId === w.id ? 'checked' : ''}><span>${esc(w.name)}</span><small>${w.caps?.gpu_name ? esc(w.caps.gpu_name.replace(/^NVIDIA (GeForce )?/, '')) : 'CPU only'}</small></label>`).join('');
-  $('#pull-err').textContent = '';
-  pullDlg.showModal(); setTimeout(() => $('#pull-model').focus(), 30);
+/* Look up first, then download exactly that. Names, licences and warnings are other people's text: always escaped. */
+const LABEL = { completion: 'chat', vision: 'reads pictures', tools: 'can use tools', embedding: 'for searching documents, not chat', thinking: 'thinks first, slower' };
+const FROM = { catalogue: 'from Shanidar’s list', huggingface: 'from Hugging Face', url: 'from a link', file: 'from a file', ollama: 'from Ollama' };
+const VERIFIED = { pinned: 'checked against Shanidar’s own checksum', publisher: 'matches the publisher’s checksum', yours: 'matches the checksum you gave', no: 'nobody vouches for this file' };
+const FITS = { gpu: 'Fits this computer’s graphics card.', memory: 'Fits this computer’s memory, but not a graphics card, so it will be slower.', no: 'Too big for this computer.' };
+const abilities = c => (c || []).map(x => LABEL[x] || x).join(', ');
+const licenceHTML = m => m.license ? `Licence: ${esc(m.license)}` : '<span class="no-lic">Licence not stated</span>';
+let pullRun = 0, pullPcs = [], pullFound = null;
+function pullReset() { pullRun++; pullFound = null; $('#pull-found').hidden = true; $('#pull-wait').hidden = true; $('#pull-err').textContent = ''; $('#pull-submit').disabled = false; $('#pull-submit').hidden = false; }
+pullDlg.addEventListener('close', pullReset);
+async function openPull(onlyId) {
+  pullReset();
+  pullDlg.showModal();
+  try { pullPcs = await api('/models/mine'); } catch (e) { $('#pull-err').textContent = sentence(e.message); return; }
+  const best = pullPcs.find(p => p.worker_id === onlyId) || pullPcs.find(p => p.can_add) || pullPcs[0];
+  $('#pull-pc').innerHTML = pullPcs.map(p => `<option value="${p.worker_id}" ${p === best ? 'selected' : ''}>${esc(p.worker)}${p.can_add && p.free_disk_gb != null ? ` · ${esc(p.free_disk_gb)} GB free` : ''}${p.can_add ? '' : ' · not available'}</option>`).join('');
+  pullPcChanged();
+  setTimeout(() => $('#pull-model').focus(), 30);
 }
+const pullPc = () => pullPcs.find(p => p.worker_id === +$('#pull-pc').value);
+function pullPcChanged() { pullReset(); const p = pullPc(); $('#pull-submit').disabled = !p?.can_add; if (p && !p.can_add) $('#pull-err').textContent = sentence(p.why_not); }
+$('#pull-pc').onchange = pullPcChanged;
+$('#pull-model').addEventListener('input', () => { if (pullPc()?.can_add) pullReset(); });
 $('#pull-open').onclick = () => openPull();
-$('#pull-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  const err = m => { $('#pull-err').textContent = m; };
-  const model = $('#pull-model').value.trim(), ids = $$('#pull-pcs input:checked').map(x => +x.value);
-  if (!model) return err('Type the name of the model to download.');
-  if (/\s/.test(model)) return err('Model names have no spaces, for example qwen2.5:0.5b.');
-  if (!ids.length) return err('Choose at least one computer.');
-  $('#pull-submit').disabled = true;
+async function lookUpModel(model) {
+  const pc = pullPc(); pullReset(); const run = pullRun, mine = () => run === pullRun && pullDlg.open;
+  const wait = t => { if (mine()) { $('#pull-wait').textContent = t; $('#pull-wait').hidden = !t; } };
+  $('#pull-submit').disabled = true; wait(`Asking ${pc.worker}…`);
   try {
-    const r = await api('/models/pull', { method: 'POST', body: JSON.stringify({ model, worker_ids: ids }) });
-    const queued = r.pulls.filter(x => x.status === 'queued').length, have = r.pulls.filter(x => x.status !== 'queued');
+    const { job_id } = await api('/models/lookup', { method: 'POST', body: JSON.stringify({ model, worker_id: pc.worker_id }) });
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      if (!mine()) { api(`/jobs/${job_id}/cancel`, { method: 'POST' }).catch(() => {}); return; }
+      const l = await api('/models/lookup/' + job_id);
+      if (l.state === 'succeeded') { if (mine()) { wait(''); $('#pull-submit').disabled = false; showFound(l.result, pc); } return; }
+      if (!RUNNING.includes(l.state)) throw new Error(l.error || 'the lookup did not finish');
+      wait(l.state === 'queued' || l.state === 'released' ? `Waiting for ${pc.worker}. It answers when it has finished what it’s doing.` : `${pc.worker} is looking it up…`);
+    }
+  } catch (e) {
+    if (!mine()) return;
+    wait(''); $('#pull-submit').disabled = false; $('#pull-err').textContent = sentence(String(e.message).replace(/^\w*Error: /, ''));
+    // names from Ollama's library still go through an Ollama that is installed there
+    const w = netWorkers.find(x => x.id === pc.worker_id);
+    if (/Ollama's library/.test(e.message) && (w?.caps?.runtimes || []).includes('ollama')) {
+      $('#pull-found').innerHTML = `<div class="lk"><b class="n">${esc(model)}</b><span class="muted">${esc(pc.worker)} has Ollama, so it can download this. Ollama doesn’t tell us the size or licence first: check them on ollama.com.</span><div><button class="btn" type="button">Download with Ollama</button></div></div>`;
+      $('#pull-err').textContent = ''; $('#pull-found').hidden = false;
+      $('#pull-found button').onclick = ev => startPull(ev.target, { model, worker_ids: [pc.worker_id] });
+    }
+  }
+}
+function showFound(r, pc) {
+  pullFound = r; $('#pull-submit').hidden = true;
+  const li = [...(r.problem ? [] : [r.why && sentence(r.why), !/\bfits\b/.test(r.why || '') && FITS[r.fits], r.will_sandbox && 'It will run only in a sandbox, without internet or your files.', r.will_sandbox && 'Only you can use it, until you choose to share it.']), ...(r.warnings || [])].filter(Boolean);
+  $('#pull-found').innerHTML = `<div class="lk"><b class="n">${esc(r.name)}</b>
+    <span class="muted">${fmtBytes(r.size)} · ${esc(abilities(r.caps))} · ${licenceHTML(r)}</span>
+    ${(r.choices || []).length > 1 ? `<label class="field"><span>Version</span><select id="pull-ver">${r.choices.map(c => `<option value="${esc(c.quant)}" ${c.quant === r.quant ? 'selected' : ''}>${esc(c.quant)} · ${fmtBytes(c.size)}${c.fits === 'no' ? ' · too big for this computer' : ''}</option>`).join('')}</select></label>` : ''}
+    ${li.length ? `<ul>${li.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+    ${r.problem ? `<p class="err">${esc(sentence(r.problem))}</p>` : `<div><button class="btn primary" type="button" id="pull-go">Download ${fmtBytes(r.size)}</button></div>`}</div>`;
+  $('#pull-found').hidden = false;
+  if ($('#pull-ver')) $('#pull-ver').onchange = e => { const m = `hf.co/${r.repo}:${e.target.value}`; $('#pull-model').value = m; lookUpModel(m); };
+  if ($('#pull-go')) $('#pull-go').onclick = e => startPull(e.target, { model: r.name, worker_ids: [pc.worker_id], lookup_id: r.lookup_id });
+}
+async function startPull(button, body) {
+  button.disabled = true;
+  try {
+    const r = await api('/models/pull', { method: 'POST', body: JSON.stringify(body) }), p = r.pulls[0];
     pullDlg.close(); $('#pull-model').value = '';
-    toast(queued ? `Downloading ${r.model} to ${queued} ${queued === 1 ? 'computer' : 'computers'}` + (have.length ? ` (${have.map(x => x.worker).join(', ')} already ${have.length === 1 ? 'has' : 'have'} it)` : '') : `${r.model} is already installed on ${have.map(x => x.worker).join(', ')}`);
+    toast(p.status === 'queued' ? `Downloading ${r.model} to ${p.worker}` : `${r.model} is already on ${p.worker}`);
     renderPulls();
-  } catch (ex) { err(sentence(ex.message)); }
-  finally { $('#pull-submit').disabled = false; }
+  } catch (e) { button.disabled = false; $('#pull-err').textContent = sentence(e.message); }
+}
+$('#pull-form').addEventListener('submit', e => {
+  e.preventDefault();
+  if ($('#pull-submit').disabled || pullFound) return;
+  const model = $('#pull-model').value.trim();
+  if (!model) { $('#pull-err').textContent = 'Type a model’s name or paste its link.'; return; }
+  lookUpModel(model);
 });
+
+/* the models on your own PCs: who may use them, and removing them */
+let mmSig = '';
+const mmBusy = {};     // "pc:model" -> what we're waiting for
+async function renderMine() {
+  let pcs; try { pcs = await api('/models/mine'); } catch { $('#mm-panel').hidden = true; return; }
+  pcs = pcs.filter(p => p.models.length);
+  $('#mm-panel').hidden = !pcs.length;
+  const sig = JSON.stringify([pcs.map(p => [p.worker, p.can_add, p.why_not, p.models]), mmBusy]);
+  if (sig === mmSig) return;
+  mmSig = sig;
+  $('#mm-list').innerHTML = pcs.map(p => `<div class="mm-pc"><div class="mm-h">${esc(p.worker)}${p.can_add ? '' : ` · ${esc(sentence(p.why_not))}`}</div>${p.models.map(m => {
+    const k = `${p.worker_id}:${m.name}`, outside = !['catalogue', 'ollama'].includes(m.source), wait = mmBusy[k];
+    const facts = [m.size ? fmtBytes(m.size) : '', esc(abilities(m.caps)), m.source === 'ollama' ? 'from Ollama' : licenceHTML(m), outside ? `${esc(FROM[m.source] || 'from elsewhere')}, ${esc(VERIFIED[m.verified] || VERIFIED.no)}` : '', m.sandboxed ? 'runs only in the sandbox' : ''].filter(Boolean);
+    return `<div class="mm-row"><b>${esc(m.name)}</b><span class="d">${facts.join(' · ')}</span><span class="act">${wait ? `<span class="muted" role="status">${esc(wait)}</span>` : `${outside ? `<label><input type="checkbox" data-mm-share="${esc(k)}" ${m.shared ? 'checked' : ''} ${p.can_add ? '' : 'disabled'}>Others may use it</label>` : ''}${m.source === 'ollama' ? '' : `<button class="btn ghost sm" type="button" data-mm-rm="${esc(k)}" ${p.can_add ? '' : 'disabled'} aria-label="Remove ${esc(m.name)}">Remove</button>`}`}</span></div>`; }).join('')}</div>`).join('');
+  const act = async (k, path, body, doing, done) => {
+    const i = k.indexOf(':'), worker_id = +k.slice(0, i), model = k.slice(i + 1), pc = pcs.find(p => p.worker_id === worker_id)?.worker || 'this computer';
+    mmBusy[k] = doing; renderMine();
+    try {
+      const { job_id } = await api(path, { method: 'POST', body: JSON.stringify({ model, worker_id, ...body }) });
+      for (let n = 0; ; n++) {
+        await new Promise(r => setTimeout(r, 1000));
+        const j = await api('/jobs/' + job_id);
+        if (j.state === 'succeeded') break;
+        if (!RUNNING.includes(j.state)) throw new Error(String(j.error || 'it did not finish').replace(/^\w*Error: /, ''));
+        if (n === 2) { mmBusy[k] = `Waiting for ${pc}…`; renderMine(); }
+      }
+      for (let n = 0; n < 12; n++) { if ((await api('/models/mine')).some(p => p.worker_id === worker_id && done(p.models.find(m => m.name === model)))) break; await new Promise(r => setTimeout(r, 1000)); }
+      loadModels(true).catch(() => {});
+    } catch (e) { toast(sentence(e.message), true); }
+    finally { delete mmBusy[k]; mmSig = ''; renderMine(); }
+  };
+  $$('#mm-list [data-mm-share]').forEach(c => c.onchange = () => act(c.dataset.mmShare, '/models/share', { shared: c.checked }, 'Saving…', m => !m || m.shared === c.checked));
+  $$('#mm-list [data-mm-rm]').forEach(b => { let sure = false; b.onclick = () => { if (!sure) { sure = true; b.textContent = 'Click again to remove'; return; } act(b.dataset.mmRm, '/models/remove', {}, 'Removing…', m => !m); }; });
+}
 
 /* agents */
 let agSel = Number(store.get('shanidar_agent_sel', 0)) || null, agListSig = '', agSig = '', agTimer = null;
@@ -2466,11 +2598,43 @@ async function renderInvites() {
       <div class="jc-side"><span class="status ${r.open ? 'ok' : ''}">${r.open ? 'Open' : 'All used or expired'}</span></div></div>`).join('')
     : `<p class="faint" style="padding:var(--s4);font-size:var(--t-sm)">No invite codes yet. Make a set for a class or lab: each person signs up with their own code, and the pilot’s numbers above count them.</p>`;
 }
+/* accounts (admins): the host says who is a student or researcher */
+let usSig = '', usAll = [];
+async function renderAccounts() {
+  const panel = $('#us-panel');
+  if (!ME?.is_admin) { panel.hidden = true; return; }
+  let d; try { d = await api('/admin/users'); } catch { panel.hidden = true; return; }
+  panel.hidden = false;
+  const sig = JSON.stringify(d);
+  if (sig === usSig || document.activeElement?.closest?.('#us-list')) return;
+  usSig = sig; usAll = d.users;
+  $('#us-count').textContent = `${usAll.length}`;
+  $('#us-find').hidden = usAll.length < 9;
+  $('#us-note').textContent = d.rule ? 'Volunteers’ computers work only for the accounts you mark as student or researcher. The mark is your word as the host, not proof: Shanidar doesn’t check it. Every change is recorded.'
+    : 'The student and researcher rule is switched off on this server, so everyone may use volunteers’ computers. Marks have no effect now.';
+  drawAccounts();
+}
+function drawAccounts() {
+  const q = $('#us-q').value.trim().toLowerCase(), rows = usAll.filter(u => u.name.toLowerCase().includes(q));
+  $('#us-list').innerHTML = rows.map(u => `<div class="us-row"><div><b>${esc(u.name)}</b><br><span>${[u.is_admin ? 'host' : '', u.pilot ? esc(u.pilot) : '', u.pcs ? `${u.pcs} ${u.pcs === 1 ? 'computer' : 'computers'}` : '', 'joined ' + ago(u.created_at)].filter(Boolean).join(' · ')}</span></div>
+    <select data-us="${u.id}" aria-label="${esc(u.name)} is a">${[['', 'Neither'], ['student', 'Student'], ['researcher', 'Researcher']].map(([v, t]) => `<option value="${v}" ${v === (u.mark || '') ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`).join('') || '<p class="faint" style="padding:var(--s4)">No account with that name.</p>';
+  $$('#us-list [data-us]').forEach(x => x.onchange = async () => {
+    x.disabled = true;
+    const u = usAll.find(v => v.id === +x.dataset.us);
+    try {
+      const r = await api(`/admin/users/${u.id}/mark`, { method: 'POST', body: JSON.stringify({ mark: x.value || null }) });
+      u.mark = r.mark; toast(`${u.name}: ${r.mark ? 'marked as ' + r.mark : 'no mark'}`);
+      if (u.id === ME.id) refreshMe().catch(() => {});
+    } catch (e) { x.value = u.mark || ''; toast(sentence(e.message), true); }
+    finally { x.disabled = false; usSig = ''; }
+  });
+}
+$('#us-q').addEventListener('input', drawAccounts);
 const invDlg = $('#inv-dialog');
 invDlg.querySelectorAll('[data-close]').forEach(b => b.onclick = () => invDlg.close());
 $('#inv-new').onclick = () => {
   $('#inv-form').hidden = false; $('#inv-result').hidden = true; $('#inv-err').textContent = '';
-  $('#inv-count').value = 30; $('#inv-days').value = '30'; $('#inv-note').value = '';
+  $('#inv-count').value = 30; $('#inv-days').value = '30'; $('#inv-note').value = ''; $('#inv-mark').value = '';
   $('#inv-pilot').value = invPilots[0] || '';
   $('#inv-pilots').innerHTML = invPilots.map(p => `<option value="${esc(p)}">`).join('');
   invDlg.showModal(); setTimeout(() => $('#inv-pilot').focus(), 30);
@@ -2481,12 +2645,14 @@ $('#inv-form').addEventListener('submit', async e => {
   if (!pilot) { $('#inv-err').textContent = 'Give the pilot a name, such as the class or lab.'; $('#inv-pilot').focus(); return; }
   if (!/^[\p{L}\p{N}_ .\-]+$/u.test(pilot)) { $('#inv-err').textContent = 'Pilot names use letters, numbers, spaces, dots, dashes and underscores.'; $('#inv-pilot').focus(); return; }
   if (!(Number.isInteger(count) && count >= 1 && count <= 500)) { $('#inv-err').textContent = 'Number of codes must be a whole number from 1 to 500.'; $('#inv-count').focus(); return; }
+  const mark = $('#inv-mark').value;
+  if (!mark) { $('#inv-err').textContent = 'Say whether these people are students, researchers or neither.'; $('#inv-mark').focus(); return; }
   $('#inv-submit').disabled = true;
   try {
-    const r = await api('/admin/invites', { method: 'POST', body: JSON.stringify({ pilot, count, expires_in_days: days, note: note || null }) });
+    const r = await api('/admin/invites', { method: 'POST', body: JSON.stringify({ pilot, count, expires_in_days: days, note: note || null, mark: mark === 'none' ? null : mark }) });
     const link = c => `${coordUrl()}/?invite=${encodeURIComponent(c)}`;
     $('#inv-form').hidden = true; $('#inv-result').hidden = false;
-    $('#inv-meta').textContent = `${r.codes.length} ${r.codes.length === 1 ? 'code' : 'codes'} for ${r.pilot}, each for one person. They expire ${until(r.expires_at)}.`;
+    $('#inv-meta').textContent = `${r.codes.length} ${r.codes.length === 1 ? 'code' : 'codes'} for ${r.pilot}, each for one person${r.mark ? `, marked as ${r.mark}` : ', without access to volunteers’ computers'}. They expire ${until(r.expires_at)}.`;
     $('#inv-codes').innerHTML = r.codes.map(c => `<li><code>${esc(c)}</code><a href="${esc(link(c))}" target="_blank" rel="noopener">${esc(link(c))}</a></li>`).join('');
     $('#inv-local').innerHTML = isLocalOrigin() ? `<p class="note-warn">${ICON('info')}<span>These links use <code>${esc(coordUrl())}</code>, which only works on this computer. Open this page at the address students can reach, such as your Tailscale or public address, and make the codes there.</span></p>` : '';
     $('#inv-copy').onclick = ev => copyText(r.codes.map(c => `${c}  ${link(c)}`).join('\n'), ev.currentTarget);
@@ -2722,7 +2888,6 @@ $('#fb-form').addEventListener('submit', async e => {
 });
 
 /* plugins */
-let ME = null;
 const pl = { scope: 'all', kind: '', q: '' }; let plSig = '', rqSig = '';
 const enc = encodeURIComponent;
 const visBadge = p => `<span class="badge">${p.visibility === 'public' ? 'Public' : 'Private'}</span>`;
@@ -2963,7 +3128,8 @@ const anyDialogOpen = () => $$('dialog').some(d => d.open);
 
 /* refresh */
 async function refreshMe() {
-  const me = await api('/me'), fc = me.free_chats; ME = me;
+  const me = await api('/me'), fc = me.free_chats, may = ME?.may_use_volunteers; ME = me;
+  if (may !== me.may_use_volunteers && inner.querySelector('.welcome')) welcome();
   $('#who').textContent = me.name + (me.is_admin && me.name.toLowerCase() !== 'admin' ? ' · admin' : ''); $('#avatar').textContent = me.name.slice(0, 1);
   $('#who-credits').textContent = fmtC(me.balance.available) + ' credits';
   $('#top-credits').textContent = fmtC(me.balance.available) + ' credits';

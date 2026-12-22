@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -85,9 +86,84 @@ def test_only_public_commands(tmp_path):
     assert app.leave() == 0
 
 
-def test_sharing_needs_a_join_code_and_is_off_at_first(tmp_path):
-    app = App(tmp_path)
-    assert app.call("state", url="http://127.0.0.1:1")["ok"]["pc"] is None
-    assert "join code" in app.call("share", url="http://127.0.0.1:1", key="k")["ok"]["error"]
-    assert app.call("state", url="http://127.0.0.1:1")["ok"]["pc"] is None
-    assert app.leave() == 0
+@pytest.fixture
+def group(tmp_path):
+    """A real gateway, as someone else's group: (address, admin's key)."""
+    g = App(tmp_path / "their-group")
+    r = g.call("start_local")["ok"]
+    yield r["url"], r["key"]
+    g.leave()
+
+
+def ask(url, key, path, body=None):
+    r = urllib.request.Request(url + path, None if body is None else json.dumps(body).encode(),
+                               {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(r, timeout=30))
+
+
+def test_a_pc_in_a_group_is_off_then_its_owners_then_shared_with_a_code(tmp_path, group):
+    url, admin = group
+    me = ask(url, admin, "/users", {"name": "maya"})["api_key"]
+    app = App(tmp_path / "app")
+
+    def mine(want):
+        for _ in range(100):
+            pcs = [w for w in ask(url, admin, "/workers") if w["name"] == "maya-pc" and w["state"] != "left"]
+            if pcs and want(pcs[0]):
+                assert len(pcs) == 1
+                return pcs[0]
+            time.sleep(0.2)
+        raise AssertionError(pcs)
+    try:
+        assert app.call("state", url=url)["ok"]["pc"] is None
+        assert app.call("use_pc", url=url, key=me, use="own", name="maya-pc")["ok"] == {}
+        pc = mine(lambda w: True)
+        assert pc["shares"] is False and not pc["trusted"]
+        # a broken limits.json must not turn "only mine" into sharing
+        (tmp_path / "app/worker/group/limits.json").write_text("{ broken")
+        time.sleep(7)
+        assert mine(lambda w: True)["shares"] is False
+        (tmp_path / "app/worker/group/limits.json").unlink()
+        assert "join code" in app.call("use_pc", url=url, key=me, use="share")["ok"]["error"]
+        assert mine(lambda w: True)["shares"] is False                          # and asking changed nothing
+        code = ask(url, admin, "/admin/join-codes", {"note": "maya", "uses": 1, "expires_in_hours": 1})["code"]
+        assert app.call("use_pc", url=url, key=me, use="share", code=code, name="maya-pc")["ok"] == {}
+        assert mine(lambda w: w["shares"])["shares"] is True
+        assert app.call("use_pc", url=url, key=me, use="own")["ok"] == {}       # back again, without a new code
+        time.sleep(1)
+        assert app.call("state", url=url)["ok"]["pc"]["use"] == "own"
+    finally:
+        assert app.leave() == 0
+
+
+def test_a_password_is_never_sent_unprotected_without_a_yes(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(helper, "sign_in", lambda url, *a: (sent.append(url), ("key", None))[1])
+    monkeypatch.setattr(helper, "_on_tailscale", lambda: False)
+    h = helper.Helper(tmp_path)
+    for address in ("http://192.0.2.7:8000", "http://100.100.1.2:8000", "http://no-such-host.invalid"):
+        assert "unprotected" in h.sign_in(address, "maya", "secret-word")["ask"]
+    assert sent == []
+    assert h.sign_in("http://192.0.2.7:8000", "maya", "secret-word", accept_http=True)["key"] == "key"
+    assert h.sign_in("https://lab.example.org", "maya", "secret-word")["key"] == "key"
+    assert h.sign_in("http://127.0.0.1:8010", "maya", "secret-word")["key"] == "key"
+    monkeypatch.setattr(helper, "_on_tailscale", lambda: True)
+    assert helper.private_way("http://100.100.1.2:8000") and not helper.private_way("http://192.0.2.7:8000")
+
+
+def test_only_the_file_picker_can_name_a_file(tmp_path):
+    model = tmp_path / "secret.gguf"
+    model.write_bytes(b"not a model")
+    app = App(tmp_path / "app")
+    try:
+        typed = app.call("look_up", text=str(model))["ok"]["error"]
+        picked = app.call("look_up_file", path=str(model))["ok"]["error"]
+        assert "on that PC itself" in typed and typed != picked            # refused for being a path, never opened
+        assert app.call("download", name="hf.co/some/model:Q4_K_M")["ok"]["error"]          # not without looking it up
+        assert app.call("download", lookup_id="../../x")["ok"]["error"]
+        assert "pickle" in app.call("look_up", text="model.pt")["ok"]["error"]
+        assert app.call("model_page", name="hf.co/org/repo-GGUF:Q4_K_M")["ok"] == "https://huggingface.co/org/repo-GGUF"
+        for bad in ("hf.co/../../x", "hf.co/a/b/c", "url/x", "https://evil.example"):
+            assert app.call("model_page", name=bad)["ok"] is None
+    finally:
+        assert app.leave() == 0

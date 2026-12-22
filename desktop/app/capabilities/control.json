@@ -6,7 +6,7 @@
   "local": true,
   "permissions": [
     "allow-state", "allow-use-this-pc", "allow-join", "allow-open-shanidar", "allow-change", "allow-download",
-    "allow-stop-download", "allow-remove-model", "allow-model-page", "allow-share", "allow-pause-sharing",
-    "allow-stop-sharing", "allow-quit"
+    "allow-stop-download", "allow-remove-model", "allow-model-page", "allow-use-pc", "allow-pause-sharing",
+    "allow-quit", "allow-look-up", "allow-open-file", "allow-share-model"
   ]
 }

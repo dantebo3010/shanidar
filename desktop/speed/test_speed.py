@@ -1,5 +1,5 @@
-"""python -m pytest desktop/speed   Both versions pass the same tests. Build first: cargo build --release in this folder,
-or set SHANIDAR_SPEED_LIB to the built library."""
+"""python -m pytest desktop/speed   Knowledge's arithmetic with the Rust library and with Python: the same tests for both.
+Build it first (cargo build --release in this folder), or set SHANIDAR_SPEED_LIB to the built library."""
 import array
 import math
 import os
@@ -9,20 +9,20 @@ from pathlib import Path
 
 import pytest
 
-HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE))
-import speed  # noqa: E402
+from shanidar.coordinator import vectors
 
 NAME = {"win32": "shanidar_speed.dll", "darwin": "libshanidar_speed.dylib"}.get(sys.platform, "libshanidar_speed.so")
-LIB = Path(os.environ.get("SHANIDAR_SPEED_LIB") or HERE / "target/release" / NAME)
+LIB = os.environ.get("SHANIDAR_SPEED_LIB") or str(Path(__file__).parent / "target/release" / NAME)
+pytestmark = pytest.mark.skipif(not hasattr(vectors, "use"), reason="this vectors.py has no choice of library yet")
 
 
 @pytest.fixture(params=["python", "rust"])
 def version(request):
-    if request.param == "rust" and not speed.load(LIB):
+    if request.param == "rust" and not Path(LIB).exists():
         pytest.skip("the Rust library isn't built")
+    assert vectors.use(LIB if request.param == "rust" else None) == request.param
     yield request.param
-    speed.load(None)
+    vectors.use(None)
 
 
 def vec(r, n):
@@ -30,33 +30,36 @@ def vec(r, n):
 
 
 @pytest.mark.parametrize("dim", [1, 7, 8, 9, 384, 768, 1023])
-def test_same_scores_as_plain_arithmetic(version, dim):
+def test_same_scores_as_the_exact_sum(version, dim):
     r = random.Random(dim)
     q, vs = vec(r, dim), [vec(r, dim) for _ in range(50)]
-    want = [sum(a * b for a, b in zip(array.array("f", q), array.array("f", v))) for v in vs]
-    assert speed.scores(q, vs) == pytest.approx(want, abs=1e-3, rel=1e-4)
+    want = [math.fsum(a * b for a, b in zip(array.array("f", q), array.array("f", v))) for v in vs]
+    assert list(vectors.scores(q, vs)) == pytest.approx(want, abs=1e-9, rel=1e-12)
 
 
 def test_other_lengths_are_skipped_in_place(version):
-    r = random.Random(1)
-    q = speed.unit([1.0, 2.0, 2.0])
-    out = speed.scores(q, [q, vec(r, 4), b"", q])
+    q = vectors.unit([1.0, 2.0, 2.0])
+    out = list(vectors.scores(q, [q, vec(random.Random(1), 4), b"", q]))
     assert out == [pytest.approx(1), None, None, pytest.approx(1)]
-    assert speed.scores(q, []) == [] and speed.scores(b"", [q]) == [None]
+    assert list(vectors.scores(q, [])) == [] and list(vectors.scores(q, [b"", b"1234"])) == [None, None]
 
 
-def test_same_order(version):
-    r = random.Random(2)
-    q, vs = speed.unit([r.gauss(0, 1) for _ in range(768)]), [speed.unit([r.gauss(0, 1) for _ in range(768)]) for _ in range(300)]
-    want = sorted(range(300), key=lambda i: -math.fsum(a * b for a, b in zip(array.array("f", q), array.array("f", vs[i]))))[:12]
-    got = speed.scores(q, vs)
-    assert sorted(range(300), key=lambda i: -got[i])[:12] == want
+def test_a_big_collection_is_not_held_in_memory(version, monkeypatch):
+    monkeypatch.setattr(vectors, "BATCH", 10)
+    read = []
+
+    def cursor():
+        for i in range(35):
+            read.append(i)
+            yield vectors.unit([1.0, float(i)])
+    out = vectors.scores(vectors.unit([1.0, 0.0]), cursor())
+    next(out)
+    assert len(read) <= 10
+    assert len(list(out)) == 34 and len(read) == 35
 
 
-def test_unit():
-    assert math.hypot(*array.array("f", speed.unit([3.0, 4.0]))) == pytest.approx(1)
-    assert speed.unit([0.0, 0.0]) == bytes(8)
-
-
-def test_a_missing_library_is_not_an_error():
-    assert speed.load("nope.dll") is False
+@pytest.mark.parametrize("bad", ["nope.dll", __file__])
+def test_a_missing_or_broken_library_means_python(bad):
+    assert vectors.use(bad) == "python"
+    q = vectors.unit([3.0, 4.0])
+    assert list(vectors.scores(q, [q])) == [pytest.approx(1)]

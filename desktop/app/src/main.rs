@@ -114,10 +114,10 @@ fn use_this_pc(w: WebviewWindow, h: AppHandle, app: tauri::State<App>) -> Answer
 }
 
 #[tauri::command(async)]
-fn join(w: WebviewWindow, h: AppHandle, app: tauri::State<App>, address: String, name: String, password: String, invite: String, new: bool) -> Answer {
+fn join(w: WebviewWindow, h: AppHandle, app: tauri::State<App>, address: String, name: String, password: String, invite: String, new: bool, accept_http: bool) -> Answer {
     ours(&w)?;
-    let r = app.helper.call("sign_in", json!({"address": address, "name": name, "password": password, "invite": invite, "new": new}))?;
-    if r["error"].is_string() {
+    let r = app.helper.call("sign_in", json!({"address": address, "name": name, "password": password, "invite": invite, "new": new, "accept_http": accept_http}))?;
+    if r["error"].is_string() || r["ask"].is_string() {
         return Ok(r);
     }
     app.save(json!({"mode": "group", "url": r["url"], "key": r["key"], "account": name.trim()}))?;
@@ -147,9 +147,33 @@ fn change(w: WebviewWindow, h: AppHandle, app: tauri::State<App>) -> Answer {
 }
 
 #[tauri::command(async)]
-fn download(w: WebviewWindow, app: tauri::State<App>, name: String) -> Answer {
+fn download(w: WebviewWindow, app: tauri::State<App>, name: String, lookup_id: String) -> Answer {
     ours(&w)?;
-    app.helper.call("download", json!({"name": name}))
+    app.helper.call("download", json!({"name": name, "lookup_id": lookup_id}))
+}
+
+#[tauri::command(async)]
+fn look_up(w: WebviewWindow, app: tauri::State<App>, text: String) -> Answer {
+    ours(&w)?;
+    app.helper.call("look_up", json!({"text": text}))
+}
+
+/// The path goes from the system's file picker straight to the helper. No page can name a path.
+#[tauri::command(async)]
+fn open_file(w: WebviewWindow, app: tauri::State<App>) -> Answer {
+    ours(&w)?;
+    let picked = rfd::FileDialog::new().set_parent(&w).set_title("Choose a GGUF model").add_filter("GGUF models", &["gguf"]).pick_file();
+    match picked {
+        Some(path) => app.helper.call("look_up_file", json!({"path": path})),
+        None => Ok(Value::Null),
+    }
+}
+
+#[tauri::command(async)]
+fn share_model(w: WebviewWindow, app: tauri::State<App>, name: String, on: bool) -> Answer {
+    ours(&w)?;
+    app.helper.call("share_model", json!({"name": name, "on": on}))?;
+    view(&app)
 }
 
 #[tauri::command(async)]
@@ -175,24 +199,29 @@ fn model_page(w: WebviewWindow, app: tauri::State<App>, name: String) -> Result<
 }
 
 #[tauri::command(async)]
-fn share(w: WebviewWindow, app: tauri::State<App>, code: String, name: String) -> Answer {
+fn use_pc(w: WebviewWindow, app: tauri::State<App>, mode: String, code: String, name: String) -> Answer {
     ours(&w)?;
+    set_use(&app, &mode, &code, &name)
+}
+
+/// In a group: "off", "own" (only this person's jobs) or "share". Own use starts again with the app; sharing never does.
+fn set_use(app: &App, mode: &str, code: &str, name: &str) -> Answer {
     if app.setting("mode") != "group" {
         return Ok(json!({"error": "Join a group first."}));
     }
-    app.helper.call("share", json!({"url": app.setting("url"), "key": app.setting("key"), "code": code, "name": name}))
+    let r = app.helper.call("use_pc", json!({"url": app.setting("url"), "key": app.setting("key"), "use": mode, "code": code, "name": name}))?;
+    if !r["error"].is_string() {
+        let mut settings = app.session().settings.clone();
+        settings["own_use"] = json!(mode != "off");
+        app.save(settings)?;
+    }
+    Ok(r)
 }
 
 #[tauri::command(async)]
 fn pause_sharing(w: WebviewWindow, app: tauri::State<App>, on: bool) -> Answer {
     ours(&w)?;
     app.helper.call("pause", json!({"on": on}))
-}
-
-#[tauri::command(async)]
-fn stop_sharing(w: WebviewWindow, app: tauri::State<App>) -> Answer {
-    ours(&w)?;
-    app.helper.call("stop_sharing", json!({}))
 }
 
 #[tauri::command(async)]
@@ -270,7 +299,11 @@ fn start_mode(h: &AppHandle, app: &App) -> Result<(), String> {
     if app.helper.call("reachable", json!({"url": url}))? != json!(true) {
         return Err(format!("Nothing answers at {url} right now. Check your network, then try again."));
     }
-    show_main(h, &url, &key, true)
+    show_main(h, &url, &key, true)?;
+    if app.session().settings["own_use"] == json!(true) {
+        set_use(app, "own", "", "")?;
+    }
+    Ok(())
 }
 
 fn show_main(h: &AppHandle, url: &str, key: &str, group: bool) -> Result<(), String> {
@@ -336,7 +369,7 @@ fn on_menu(h: &AppHandle, id: &str) {
             "control" => { raise(&h, CONTROL); Ok(Value::Null) }
             "pause" => app.helper.call("pause", json!({"on": true})),
             "resume" => app.helper.call("pause", json!({"on": false})),
-            "stop" => app.helper.call("stop_sharing", json!({})),
+            "stop" => set_use(&app, "own", "", ""),
             "quit" => { stop_all(&h); Ok(Value::Null) }
             _ => Ok(Value::Null),
         };
@@ -378,8 +411,8 @@ fn main() {
         // First, so a second launch ends here, before it starts anything, and brings up the window that's open.
         .plugin(tauri_plugin_single_instance::init(|h, _, _| raise_any(h)))
         .invoke_handler(tauri::generate_handler![
-            state, use_this_pc, join, open_shanidar, change, download, stop_download, remove_model, model_page, share,
-            pause_sharing, stop_sharing, quit
+            state, use_this_pc, join, open_shanidar, change, download, stop_download, remove_model, model_page, use_pc,
+            look_up, open_file, share_model, pause_sharing, quit
         ])
         .on_menu_event(|h, e| on_menu(h, e.id().as_ref()))
         .setup(move |tauri_app| {

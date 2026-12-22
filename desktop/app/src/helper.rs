@@ -71,7 +71,9 @@ impl Helper {
             self.waiting.lock().unwrap().remove(&id);
             return Err(GONE.into());
         }
-        let msg = rx.recv_timeout(Duration::from_secs(60)).map_err(|e| {
+        // Looking a model up can wait for the sandbox's first check, while the antivirus reads the new program.
+        let patience = if cmd.starts_with("look_up") { 240 } else { 60 };
+        let msg = rx.recv_timeout(Duration::from_secs(patience)).map_err(|e| {
             self.waiting.lock().unwrap().remove(&id);
             if e == mpsc::RecvTimeoutError::Timeout { "Shanidar's helper took too long to answer.".to_string() } else { GONE.into() }
         })?;

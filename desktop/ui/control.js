@@ -8,25 +8,73 @@ const WHAT = { completion: 'chat', vision: 'reads pictures', tools: 'works for a
 const about1 = c => c.filter(x => !(x === 'tools' && c.includes('thinking'))).map(x => WHAT[x] || x).join(', ');
 let joining = false, last = '', S = null;
 
+const FROM = { huggingface: 'from Hugging Face', url: 'from a link', file: 'from a file' };
+const CHECKED = { publisher: 'matches the publisher’s checksum', yours: 'matches the checksum you gave', no: 'nobody vouches for this file' };
 function el(tag, cls, t) { const e = document.createElement(tag); if (cls) e.className = cls; if (t) e.textContent = t; return e; }
 function models(s) {
-  const busy = s.download?.state === 'downloading', key = JSON.stringify([s.models, busy, s.engine_size]);
+  const busy = s.download?.state === 'downloading', key = JSON.stringify([s.models, busy, s.engine_size, s.mode]);
   if (key === last) return;      // keep focus and hover while only the progress moves
   last = key;
   $('#models').replaceChildren(...s.models.map(m => {
-    const d = el('div', 'model'), about = el('div', 'small'), lic = el('button', 'link', m.license), act = el('div', 'act');
-    lic.title = 'Open the model’s page and licence in your browser'; lic.onclick = () => call('model_page', { name: m.name });
-    about.append(`${gb(m.size)} · ${about1(m.caps)} · Licence: `, lic);
+    const outside = m.source !== 'catalogue', d = el('div', 'model'), about = el('div', 'small'), act = el('div', 'act');
+    about.append(`${gb(m.size)} · ${about1(m.caps)} · `, licence(m));
+    if (outside) {
+      about.append(el('div', '', `${FROM[m.source] || 'from elsewhere'}, ${CHECKED[m.verified] || CHECKED.no}. Runs only in the sandbox.`));
+      if (s.mode === 'group') {
+        const l = el('label', 'tick'), c = el('input'); c.type = 'checkbox'; c.checked = m.shared;
+        c.onchange = async () => draw(await call('share_model', { name: m.name, on: c.checked }));
+        l.append(c, 'May answer other people when I share this PC'); about.append(l);
+      }
+    }
     if (!m.installed && !m.disk_ok) about.append(el('div', 'bad', 'Not enough free space on this disk.'));
     else if (!m.roomy) about.append(el('div', 'bad', 'Probably too big for this PC’s memory. It may be very slow.'));
     const b = el('button', '', m.installed ? 'Remove' : `Download ${gb(m.size)}`);
     b.disabled = busy || (!m.installed && !m.disk_ok);
     b.setAttribute('aria-label', `${b.textContent}: ${m.name}`);
     if (m.installed) { let sure = false; b.onclick = async () => { if (!sure) { sure = true; b.textContent = 'Click again to remove'; return; } draw(await call('remove_model', { name: m.name })); }; }
-    else b.onclick = async () => { say('#merr', (await call('download', { name: m.name })).error); poll(); };
+    else b.onclick = async () => { say('#merr', (await call('download', { name: m.name, lookupId: '' })).error); poll(); };
     const n = el('b', '', m.name); if (m.installed) n.append(el('span', 'small ok', '  on this PC'));
     act.append(b); d.append(n, act, about); return d;
   }));
+}
+function licence(m) {
+  if (!m.license) return el('b', 'bad', 'Licence not stated');
+  const hub = m.source === 'catalogue' || m.source === 'huggingface', x = el(hub ? 'button' : 'span', hub ? 'link' : '', `Licence: ${m.license}`);
+  if (hub) { x.type = 'button'; x.title = 'Open the model’s page and licence in your browser'; x.onclick = () => call('model_page', { name: m.name }); }
+  return x;
+}
+
+/* look up, show, then download exactly that. Every name, licence and warning is somebody else's text: always textContent. */
+let looking = 0;
+async function lookUp(cmd, args, wait) {
+  const n = ++looking; say('#lerr', ''); show('#found', false); say('#lwait', wait); $('#lgo').disabled = $('#lfile').disabled = true;
+  let r; try { r = await call(cmd, args); } catch (e) { r = { error: String(e) }; }
+  if (n !== looking) return;
+  $('#lgo').disabled = $('#lfile').disabled = false; say('#lwait', '');
+  if (!r) return;                                  // the file picker was closed
+  if (r.error) return say('#lerr', cap(r.error));
+  drawFound(r);
+}
+const cap = t => { t = String(t); return t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?)]$/.test(t) ? '' : '.'); };
+const FITS = { gpu: 'Fits this PC’s graphics card', memory: 'Fits this PC’s memory, but not a graphics card, so it will be slower', no: 'Too big for this PC' };
+function drawFound(r) {
+  const box = $('#found'), kids = [el('b', '', r.name)], facts = el('div', 'small'), list = el('ul');
+  facts.append(`${gb(r.size)} · ${about1(r.caps)} · `, licence(r)); kids.push(facts);
+  if (r.choices.length > 1) {
+    const l = el('label', '', 'Version '), sel = el('select');
+    sel.append(...r.choices.map(c => { const o = el('option', '', `${c.quant} · ${gb(c.size)}${c.fits === 'no' ? ' · too big for this PC' : ''}`); o.value = c.quant; o.selected = c.quant === r.quant; return o; }));
+    sel.onchange = () => lookUp('look_up', { text: `hf.co/${r.repo}:${sel.value}` }, 'Looking up that version…');
+    l.append(sel); kids.push(l);
+  }
+  if (!r.problem) { list.append(el('li', '', cap(r.why))); if (!/\bfits\b/.test(r.why)) list.append(el('li', '', FITS[r.fits] + '.')); if (r.will_sandbox) list.append(el('li', '', 'Runs only in a sandbox without internet or your files.')); }
+  list.append(...r.warnings.map(w => el('li', '', w))); if (list.children.length) kids.push(list);
+  const row = el('div', 'row');
+  if (r.problem) kids.push(el('p', 'bad', cap(r.problem)));
+  else { const b = el('button', 'main', `${r.source === 'file' ? 'Add' : 'Download'} ${gb(r.size)}`);
+    b.onclick = async () => { b.disabled = true; const x = await call('download', { name: r.name, lookupId: r.lookup_id }); if (x.error) { b.disabled = false; return say('#lerr', cap(x.error)); } show('#found', false); $('#lname').value = ''; $('#mh').scrollIntoView({ block: 'start' }); poll(); };
+    row.append(b); }
+  const no = el('button', '', 'Cancel'); no.onclick = () => show('#found', false); row.append(no); kids.push(row);
+  box.replaceChildren(...kids); show('#found', true);
 }
 function draw(s) {
   if (!s || s.error) return; S = s;
@@ -39,7 +87,7 @@ function draw(s) {
   text('#hh', local ? 'AI on this PC' : 'Your group');
   const have = s.models.some(m => m.installed && !m.caps.includes('embedding'));
   text('#hp', !local ? `${s.group} · signed in as ${s.account}` : have ? 'Ready. Press “Open Shanidar” to chat.' : 'Download a model to start. If you’re not sure, take gemma3:4b.');
-  text('#mfree', (s.engine_size ? `The first download also gets the engine that runs models (${gb(s.engine_size)}). ` : '') + `Free space: ${gb(s.free_disk)}.` + (local ? '' : ' You only need models here if you share this PC.'));
+  text('#mfree', (s.engine_size ? `The first download also gets the engine that runs models (${gb(s.engine_size)}). ` : '') + `Free space: ${gb(s.free_disk)}.` + (local ? '' : ' You only need models here if this PC is used in the group.'));
   text('#folder', s.folder); models(s);
   const d = s.download, on = d?.state === 'downloading'; show('#dl', on);
   if (on) { text('#dlt', d.what === 'engine' ? (d.total ? `Getting the engine: ${gb(d.done)} of ${gb(d.total)}` : 'Checking the engine…') : `Getting ${d.model}: ${gb(d.done)} of ${gb(d.total || 1)}`); $('#dlp').value = d.total ? d.done / d.total : 0; }
@@ -48,32 +96,40 @@ function draw(s) {
   else if (d?.state === 'done') say('#merr', '');
   show('#sharing', !local);
   if (!local) {
-    const p = s.pc || {}, live = p.on || p.starting;
+    const p = s.pc || {}, live = p.on || p.starting, use = live ? p.use : 'off', sharing = use === 'share';
     $('#sdot').className = 'dot' + (p.on && !p.paused ? ' on' : live ? ' wait' : '');
-    text('#sstate', p.starting ? 'Starting…' : !p.on ? 'Off' : p.paused ? 'Paused' : 'On');
+    text('#sstate', p.starting ? 'Starting…' : !p.on ? 'Not used' : p.paused ? 'Paused' : sharing ? 'Shared' : 'Only for you');
     const sandbox = p.sandbox && p.sandbox !== 'none';
-    text('#swhy', !p.on || p.paused ? '' : p.in_use ? 'Waiting: you’re using this PC.' : p.busy ? 'Answering a question now.' : !have ? 'It has no model yet, so it can’t answer anyone.' : p.sandbox && !sandbox ? 'The sandbox check didn’t pass on this PC, so it takes no questions from others.' : 'Ready for questions.');
-    show('#soff', !live); show('#son', !!live); show('#scode', !s.joined); text('#pause', p.paused ? 'Resume' : 'Pause'); $('#pause').disabled = !p.on;
+    text('#swhy', !p.on || p.paused ? '' : !have ? 'It has no model yet, so it can’t answer. Download one below.' : !sharing ? '' : p.busy ? 'Answering a question now.' : p.in_use ? 'Waiting: you’re using this PC.' : p.sandbox && !sandbox ? 'The sandbox check didn’t pass on this PC, so it takes no questions from others.' : 'Ready for questions.');
+    if (!choosing) for (const r of document.querySelectorAll('[name=use]')) r.checked = r.value === use;
+    show('#soff', choosing); show('#scode', !s.joined); show('#son', p.on && sharing); text('#pause', p.paused ? 'Resume' : 'Pause');
     say('#serr', p.error || shareErr);
     if (!$('#pcn').value) $('#pcn').value = s.pc_name;
   }
 }
-let shareErr = '';
+let shareErr = '', choosing = false;     // choosing: "Share it" is picked but not confirmed yet
+async function usePc(mode) { shareErr = (await call('use_pc', { mode, code: $('#code').value, name: $('#pcn').value })).error || ''; if (!shareErr) { choosing = false; $('#code').value = ''; } poll(); }
+for (const r of document.querySelectorAll('[name=use]')) r.onchange = () => { shareErr = ''; choosing = r.value === 'share'; if (choosing) draw(S); else usePc(r.value); };
+$('#unshare').onclick = () => { choosing = false; shareErr = ''; draw(S); };
 async function poll() { try { draw(await call('state')); } catch (e) {} }
 $('#local').onclick = async e => { e.target.disabled = true; text('#local', 'Starting…'); draw(await call('use_this_pc')); e.target.disabled = false; text('#local', 'Use AI on this PC'); };
 $('#group').onclick = () => { joining = true; draw(S); $('#jurl').focus(); };
 $('#jback').onclick = () => { joining = false; draw(S); };
 $('#jnew').onchange = e => { show('#jinvl', e.target.checked); text('#jgo', e.target.checked ? 'Make account and join' : 'Join'); };
-$('#jurl').oninput = e => show('#jhttp', /^\s*http:/i.test(e.target.value));
-$('#jform').onsubmit = async e => { e.preventDefault(); say('#jerr', ''); $('#jgo').disabled = true;
-  const r = await call('join', { address: $('#jurl').value, name: $('#jname').value, password: $('#jpass').value, invite: $('#jinv').value, new: $('#jnew').checked });
-  $('#jgo').disabled = false; if (r.error) say('#jerr', r.error); else { $('#jpass').value = ''; draw(r); } };
+$('#jform').onsubmit = e => { e.preventDefault(); join(false); };
+async function join(acceptHttp) { say('#jerr', ''); show('#jask', false); show('#jrow', true); $('#jgo').disabled = true;
+  let r; try { r = await call('join', { address: $('#jurl').value, name: $('#jname').value, password: $('#jpass').value, invite: $('#jinv').value, new: $('#jnew').checked, acceptHttp }); } catch (x) { r = { error: String(x) }; }
+  $('#jgo').disabled = false; if (r.ask) { text('#jaskt', r.ask); show('#jask', true); show('#jrow', false); $('#jno').focus(); } else if (r.error) say('#jerr', r.error); else { $('#jpass').value = ''; draw(r); } }
+$('#jyes').onclick = () => join(true); $('#jno').onclick = () => { show('#jask', false); show('#jrow', true); $('#jurl').focus(); };
+$('#lform').onsubmit = e => { e.preventDefault(); const t = $('#lname').value.trim(); if (!t) return;
+  if (/\.gguf$/i.test(t) && !/^https?:|^(www\.)?(hf\.co|huggingface\.co)\//i.test(t)) return say('#lerr', 'For a file on this PC, press “Open a .gguf file…”.');
+  lookUp('look_up', { text: t }, 'Looking it up. The first time, Shanidar also checks this PC’s sandbox…'); };
+$('#lfile').onclick = () => lookUp('open_file', {}, 'Reading the file…');
 $('#open').onclick = () => { $('#open').disabled = true; call('open_shanidar'); };
 $('#quit').onclick = () => call('quit');
 $('#dlx').onclick = () => call('stop_download');
-$('#share').onclick = async () => { shareErr = (await call('share', { code: $('#code').value, name: $('#pcn').value })).error || ''; poll(); };
+$('#share').onclick = () => usePc('share');
 $('#pause').onclick = async () => { await call('pause_sharing', { on: !S.pc.paused }); poll(); };
-$('#stop').onclick = async () => { await call('stop_sharing'); poll(); };
 $('#change').onclick = () => show('#sure', true); $('#no').onclick = () => show('#sure', false);
 $('#yes').onclick = async () => { show('#sure', false); draw(await call('change')); };
 poll(); setInterval(() => { if (!document.hidden) poll(); }, 1000);

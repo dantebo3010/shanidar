@@ -41,6 +41,18 @@ label.tick { display: flex; gap: 8px; align-items: center; font-weight: 400; }
 .model:first-child { border-top: 0; }
 .model b { font-size: 16px; }
 .model .act { grid-row: 1 / span 2; grid-column: 2; }
+fieldset { border: 0; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
+label.use { display: grid; grid-template-columns: 20px 1fr; gap: 10px; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; font-weight: 400; color: var(--fg-2); cursor: pointer; }
+label.use b { color: var(--fg); }
+label.use:has(:checked) { border-color: var(--fg); }
+label.use input { margin: 4px 0 0; accent-color: var(--fg); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.ask { margin-top: 18px; padding: 16px; border: 2px solid var(--bad); border-radius: 10px; }
+#found { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line-2); }
+#found b { font-size: 16px; overflow-wrap: anywhere; }
+#found select { font: inherit; color: inherit; background: var(--bg); height: 40px; margin-top: 4px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 8px; max-width: 100%; }
+#found ul { margin: 10px 0 0; padding-left: 18px; color: var(--fg-2); }
+.model b { overflow-wrap: anywhere; }
 progress { width: 100%; height: 8px; accent-color: var(--key); }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--line-2); margin-right: 6px; }
 .dot.on { background: var(--ok); } .dot.wait { background: var(--key); }
@@ -74,30 +86,33 @@ progress { width: 100%; height: 8px; accent-color: var(--key); }
     <p>Ask the person who runs the group for its address.</p>
     <form id="jform" class="card" style="padding-top:8px">
       <label>Group address<input type="text" id="jurl" placeholder="https://lab.example.org" autocomplete="off" spellcheck="false" required></label>
-      <p class="small bad" id="jhttp" hidden>This address starts with http, so your password isn't encrypted on the way. Continue only on a network you trust, such as your lab's own or a VPN.</p>
       <label>Name<input type="text" id="jname" autocomplete="off" spellcheck="false" required></label>
       <label>Password<input type="password" id="jpass" autocomplete="off" required></label>
       <label class="tick"><input type="checkbox" id="jnew"> I don't have an account in this group yet: make one</label>
       <label id="jinvl" hidden>Invite code, if you have one<input type="text" id="jinv" autocomplete="off" spellcheck="false"></label>
       <p class="bad" id="jerr" role="alert" hidden></p>
-      <div class="row"><button class="main" type="submit" id="jgo">Join</button><button type="button" id="jback">Back</button></div>
+      <div id="jask" class="ask" role="alert" hidden><b>Your password would not be protected</b><p id="jaskt"></p><div class="row"><button type="button" id="jyes">Send it anyway</button><button type="button" id="jno">Don't send</button></div></div>
+      <div class="row" id="jrow"><button class="main" type="submit" id="jgo">Join</button><button type="button" id="jback">Back</button></div>
     </form>
   </section>
 
   <section id="home" hidden>
     <h1 id="hh"></h1><p id="hp"></p>
     <div class="card" id="sharing" hidden>
-      <h2>Share this PC <span class="small">(optional)</span></h2>
+      <h2>This PC in the group <span class="small">(optional)</span></h2>
       <p><span class="dot" id="sdot"></span><b id="sstate"></b> <span id="swhy"></span></p>
-      <div id="soff">
-        <p>If you turn this on, this PC answers AI questions from other people in the group while you're not using it. It stops when you pause it or close Shanidar, and it never starts by itself.</p>
-        <p>Other people's questions run only in a sandbox that can't see your files or the internet. The questions aren't stored on this PC.</p>
-        <p class="small">For now, sharing is also what lets you use this PC's own models in the group. A setting for only your own work is being built.</p>
-        <div id="scode"><label>Join code<input type="text" id="code" placeholder="From the person who runs the group" autocomplete="off" spellcheck="false"></label>
-        <label>Name for this PC, shown to the group<input type="text" id="pcn" autocomplete="off" spellcheck="false" maxlength="64"></label></div>
-        <div class="row"><button id="share">Start sharing</button></div>
+      <fieldset id="uses"><legend class="sr">What may this PC do in the group?</legend>
+        <label class="use"><input type="radio" name="use" value="off"><span><b>Don't use it</b><br>You use the group's computers only.</span></label>
+        <label class="use"><input type="radio" name="use" value="own"><span><b>Only for my own work</b><br>Your questions can run on this PC's own models. Nobody else's do.</span></label>
+        <label class="use"><input type="radio" name="use" value="share"><span><b>Share it</b><br>It also answers other people's questions while you're not using it. This never starts by itself: you choose it each time you open Shanidar.</span></label>
+      </fieldset>
+      <div id="soff" hidden>
+        <p>Other people's questions run only in a sandbox that can't see your files or the internet. They aren't stored on this PC. You can pause or stop at any time.</p>
+        <div id="scode"><label>Join code<input type="text" id="code" placeholder="From the person who runs the group" autocomplete="off" spellcheck="false"></label></div>
+        <label>Name for this PC, shown to the group<input type="text" id="pcn" autocomplete="off" spellcheck="false" maxlength="64"></label>
+        <div class="row"><button id="share" class="main">Start sharing</button><button id="unshare">Cancel</button></div>
       </div>
-      <div class="row" id="son" hidden><button id="pause"></button><button id="stop">Stop sharing</button></div>
+      <div class="row" id="son" hidden><button id="pause"></button></div>
       <p class="bad" id="serr" role="alert" hidden></p>
     </div>
     <div class="card">
@@ -106,6 +121,16 @@ progress { width: 100%; height: 8px; accent-color: var(--key); }
       <div id="dl" hidden style="margin-top:14px"><div id="dlt" role="status"></div><progress id="dlp" max="1" aria-label="Download progress"></progress><div class="row" style="margin-top:8px"><button id="dlx">Stop download</button></div></div>
       <p class="bad" id="merr" role="alert" hidden></p>
       <div id="models" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h2>Add another open model</h2>
+      <p>Any model in GGUF format: from Hugging Face, from a link, or a file you already have.</p>
+      <form id="lform"><label>Hugging Face name or link<input type="text" id="lname" placeholder="hf.co/publisher/model-GGUF" autocomplete="off" spellcheck="false"></label>
+      <div class="row"><button type="submit" id="lgo">Look it up</button><button type="button" id="lfile">Open a .gguf file…</button></div></form>
+      <p class="small">Nothing is downloaded until you've seen what it is. Models from outside Shanidar's list run only in a sandbox without internet or your files.</p>
+      <p class="bad" id="lerr" role="alert" hidden></p>
+      <p id="lwait" role="status" hidden></p>
+      <div id="found" hidden></div>
     </div>
     <p class="small" style="margin-top:20px">Closing Shanidar stops everything it started. Everything is kept in <span id="folder"></span>. <button class="link" id="change">Change how I use Shanidar</button></p>
     <div id="sure" class="card" hidden><p><b>Change how you use Shanidar?</b> Your models and the chats on this PC are kept. If you're in a group, you'll need to sign in again.</p><div class="row"><button id="yes">Change</button><button id="no">Cancel</button></div></div>

@@ -6,6 +6,7 @@ answer from stdout. Keys and passwords travel only through these pipes: never in
 When the app goes away for any reason, stdin closes, and the helper stops everything and exits. On Windows the app also
 holds it (and the model engine it starts) in a job object, so even a killed helper leaves nothing running.
 """
+import ipaddress
 import json
 import os
 import platform
@@ -16,8 +17,12 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
+
+
+SPEED_LIB = {"win32": "shanidar_speed.dll", "darwin": "libshanidar_speed.dylib"}.get(sys.platform, "libshanidar_speed.so")
 
 
 def prepare(home: Path) -> None:
@@ -35,6 +40,9 @@ def prepare(home: Path) -> None:
     from shanidar.worker import probe
     if store.pick_backend() == "cuda":        # Vulkan: a 39 MB engine instead of about 760 MB, and it works on NVIDIA too
         os.environ["SHANIDAR_LLAMA_BACKEND"] = "vulkan"
+    speed = Path(getattr(sys, "_MEIPASS", "")) / SPEED_LIB
+    if speed.is_file():                       # faster Knowledge search; without it Python does the same, slower
+        os.environ["SHANIDAR_SPEED_LIB"] = str(speed)
     if getattr(sys, "frozen", False):         # the OS sandbox needs a Python inside it: this program is one (see main)
         from shanidar.runner import ossandbox
         ossandbox.python_exe = lambda: Path(sys.executable).resolve()
@@ -115,26 +123,43 @@ def _listen(port: int | None) -> socket.socket:
 
 # ---------- the worker ----------
 class PC:
-    """This PC as a worker: always on in "this PC" mode, and only when its owner starts sharing in a group."""
+    """This PC as a worker. In a group it works for its owner alone ("own") until they choose to share it ("share")."""
 
     def __init__(self, home: Path):
-        self.home, self.worker, self.thread, self.error, self.starting = home, None, None, None, False
+        self.home, self.worker, self.thread, self.error, self.starting, self.use = home, None, None, None, False, None
 
-    def start(self, url: str, name: str, key: str, code: str | None, volunteer: bool) -> None:
+    def start(self, url: str, name: str, key: str, code: str | None = None, use: str = "own") -> None:
         if self.starting or self.running:
             return
-        self.error, self.starting = None, True
-        os.environ["SHANIDAR_AI_SANDBOX"] = "on" if volunteer else "off"   # off: there are no other people's jobs here
-        self.thread = threading.Thread(target=self._run, args=(url, name, key, code, volunteer), daemon=True)
+        self.error, self.starting, self.use = None, True, use
+        self.thread = threading.Thread(target=self._run, args=(url, name, key, code, use == "share"), daemon=True)
         self.thread.start()
 
-    def _run(self, url, name, key, code, volunteer) -> None:
+    def _run(self, url, name, key, code, share) -> None:
         import httpx
-        from shanidar.worker.agent import Worker
+        from shanidar.worker import agent
+        from shanidar.worker.limits import LiveLimits
 
-        class AppWorker(Worker):
+        class OnlyMine(LiveLimits):
+            """Not left to limits.json: a missing or broken file there would mean "share"."""
+
+            def get(self):
+                return replace(super().get(), only_my_jobs=True)
+        agent.LiveLimits = LiveLimits if share else OnlyMine
+
+        class AppWorker(agent.Worker):
             def cleanup_orphans(self):
                 """No Docker here: another worker's containers on this PC could have the same name."""
+
+            def run(self):
+                # Tell the group what this PC does now before asking for work. Otherwise, after "share" becomes "own", it would
+                # go on offering us other people's questions for some seconds, only for us to hand them back.
+                try:
+                    self.latest_caps, self.caps_unsent = self.caps(), True
+                    self.heartbeat_once()
+                except Exception as e:
+                    print(f"[caps] {e}")
+                super().run()
 
             def run_job(self, job):
                 if self.stop.is_set():      # stopped while it was asking for work: hand it straight back
@@ -142,7 +167,7 @@ class PC:
                     return
                 super().run_job(job)
         try:
-            w = AppWorker(url, self.home, name, key, None, ["echo", "chat", "embed", "pull"], volunteer, join_code=code)
+            w = AppWorker(url, self.home, name, key, None, ["echo", "chat", "embed", "pull"], share, join_code=code)
             self.worker = w
         except SystemExit as e:             # e.g. a wrong or used join code
             self.error = str(e)
@@ -164,12 +189,28 @@ class PC:
     def running(self) -> bool:
         return bool(self.worker and not self.worker.stop.is_set())
 
-    def joined(self, url: str) -> bool:
+    def _registered(self, url: str) -> dict:
         try:
             cfg = json.loads((self.home / "worker.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return False
-        return bool(cfg.get("token")) and cfg.get("url") == url.rstrip("/")
+            return {}
+        return cfg if cfg.get("token") and cfg.get("url") == url.rstrip("/") else {}
+
+    def joined(self, url: str) -> bool:
+        """With a join code, so the person who runs the group agreed to it. (Own use needs only an account.)"""
+        cfg = self._registered(url)
+        return bool(cfg.get("user") or cfg.get("trusted"))
+
+    def leave(self, url: str) -> None:
+        """Take this PC out of the group's list before it joins again with a code."""
+        import httpx
+        cfg = self._registered(url)
+        if cfg:
+            try:
+                httpx.post(f"{url}/worker/leave", headers={"Authorization": f"Bearer {cfg['token']}"}, timeout=10)
+            except httpx.HTTPError:
+                pass
+            (self.home / "worker.json").unlink(missing_ok=True)
 
     def pause(self, on: bool) -> None:
         from shanidar.worker.agent import paused_flag
@@ -183,7 +224,7 @@ class PC:
     def view(self) -> dict:
         w = self.worker
         caps = (w.latest_caps or {}) if w else {}
-        return {"starting": self.starting, "on": self.running, "paused": self.paused(), "error": self.error,
+        return {"use": self.use, "starting": self.starting, "on": self.running, "paused": self.paused(), "error": self.error,
                 "busy": bool(w and w.current_job), "in_use": bool(w and w.auto_reason),
                 "low_memory": bool(w and w.low_memory_reason), "sandbox": caps.get("isolation_ai")}
 
@@ -197,6 +238,7 @@ class PC:
             w.lost_jobs.add(w.current_job)  # makes a running job stop at its next check
             w.stop.set()
         self.worker = None
+        self.error = None
         stop_engines()
 
 
@@ -228,8 +270,24 @@ class Models:
             size = sum(f["size"] for f in m["files"])
             out.append({"name": name, "size": size, "license": m["license"], "caps": m["caps"],
                         "installed": bool(store.installed(name)), "roomy": size * 1.2 < ram - 3 * 2**30,
-                        "disk_ok": free > size + 2 * 2**30})
+                        "disk_ok": free > size + 2 * 2**30, "source": "catalogue", "shared": True, "sandboxed": False})
+        out += [{**store.view(m), "installed": True, "roomy": True, "disk_ok": True}
+                for m in store.list_models() if m["name"] not in catalog.MODELS]
         return out
+
+    @staticmethod
+    def look_up(text: str, a_file: bool = False) -> dict:
+        """What a model is, before anything is downloaded. A file only ever comes from the app's own file picker."""
+        from shanidar.runner import sources
+        try:
+            found = sources.look_up(text, allow_file=a_file)
+        except sources.SourceError as e:
+            return {"error": str(e)}
+        if a_file and found["source"] != "file":
+            return {"error": "That is not a file on this PC."}
+        keep = ("name", "source", "size", "license", "caps", "quant", "why", "fits", "choices", "warnings", "problem", "lookup_id",
+                "will_verify", "will_sandbox", "repo", "architecture", "context_length")
+        return {k: found.get(k) for k in keep}         # not the links: they can hold a secret
 
     @staticmethod
     def can_chat() -> bool:
@@ -244,9 +302,11 @@ class Models:
 
     @staticmethod
     def page(name: str) -> str | None:
-        """Where a catalogue model comes from, with its licence. Never an address the page made up."""
-        from shanidar.runner import catalog
+        """Where a model comes from, with its licence. Never an address the page made up."""
+        from shanidar.runner import catalog, sources
         m = catalog.MODELS.get(name)
+        if not m and sources.REPO.fullmatch(repo := name.removeprefix("hf.co/").split(":")[0]) and name.startswith("hf.co/"):
+            m = {"repo": repo}
         return f"{catalog.HF}{m['repo']}" if m else None
 
     @staticmethod
@@ -258,18 +318,26 @@ class Models:
             return 0
         return sum(size for _, size, _ in catalog.LLAMA_BUILDS.get((store.host_key(), backend), []))
 
-    def download(self, name: str) -> str | None:
-        from shanidar.runner import catalog
-        if name not in catalog.MODELS:
-            return "That model isn't in the catalogue."
+    def download(self, name: str, lookup_id: str | None = None) -> str | None:
+        """A model from our catalogue, or exactly what was looked up."""
+        from shanidar.runner import catalog, sources
+        found = None
+        if lookup_id:
+            try:
+                found = sources.looked_up(lookup_id)
+            except sources.SourceError as e:
+                return str(e)
+            name = found["name"]
+        elif name not in catalog.MODELS:
+            return "Look that model up first."
         if self.job and self.job["state"] == "downloading":
             return "Another download is still running."
         self.cancel.clear()
         self.job = {"model": name, "state": "downloading", "what": "engine", "done": 0, "total": 0, "error": None}
-        threading.Thread(target=self._download, args=(name, self.job), daemon=True).start()
+        threading.Thread(target=self._download, args=(name, self.job, found), daemon=True).start()
         return None
 
-    def _download(self, name: str, job: dict) -> None:
+    def _download(self, name: str, job: dict, found: dict | None) -> None:
         from shanidar.runner import store
 
         def progress(done, total):
@@ -279,7 +347,7 @@ class Models:
         try:
             store.server_binary(progress=progress)
             job.update(what="model", done=0, total=0)
-            store.pull(name, progress=progress)
+            store.pull(name, progress, found)
             job["state"] = "done"
             self.changed()
         except Cancelled:
@@ -333,6 +401,38 @@ def sign_in(url: str, name: str, password: str, invite: str | None = None, new: 
     return None, "Use 3 or more letters or numbers for the name, and 8 or more characters for the password."
 
 
+HTTP_WARNING = ("This address starts with http://, not https://. Your password and your chats would travel unprotected, so other people "
+                "on the network between you and the group could read or change them. Continue only if you trust that network.")
+TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
+def private_way(url: str) -> bool:
+    """Is what we send protected on the way? With https, inside this PC, or through Tailscale, which encrypts by itself."""
+    u = urlsplit(url)
+    if u.scheme == "https":
+        return True
+    try:
+        found = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(u.hostname, u.port or 80, type=socket.SOCK_STREAM)}
+    except (OSError, ValueError):
+        return False
+    return bool(found) and all(a.is_loopback or (any(a in n for n in TAILSCALE) and _on_tailscale()) for a in found)
+
+
+def _on_tailscale() -> bool:
+    """Other networks use 100.64.0.0/10 too, so the address alone proves nothing: this PC must have Tailscale's own adapter."""
+    import psutil
+    up = {n for n, s in psutil.net_if_stats().items() if s.isup}
+    for name, addresses in psutil.net_if_addrs().items():
+        if name in up and (name.lower().startswith("tailscale") or (sys.platform == "darwin" and name.startswith("utun"))):
+            for a in addresses:
+                try:
+                    if any(ipaddress.ip_address(a.address.split("%")[0]) in n for n in TAILSCALE):
+                        return True
+                except ValueError:
+                    pass                               # a hardware address
+    return False
+
+
 def reachable(url: str) -> bool:
     import httpx
     try:
@@ -366,11 +466,22 @@ class Helper:
         if not self._pc:
             self._pc = PC(self._home / "worker" / "local")
         self._pc.pause(False)
-        self._pc.start(self._gateway.url, "This PC", key, None, volunteer=False)
+        self._pc.start(self._gateway.url, "This PC", key)
+        self._check_sandbox()
         return {"url": self._gateway.url, "key": key, "can_chat": self._models.can_chat()}
 
-    def sign_in(self, address: str, name: str, password: str, invite: str = "", new: bool = False) -> dict:
+    @staticmethod
+    def _check_sandbox() -> None:
+        """Models from outside the catalogue need the sandbox, and its first check is slow (the antivirus reads this program
+        first). Do it in the background now, not when someone is waiting for an answer."""
+        from shanidar.runner import ossandbox
+        threading.Thread(target=ossandbox.status, daemon=True).start()
+
+    def sign_in(self, address: str, name: str, password: str, invite: str = "", new: bool = False,
+                accept_http: bool = False) -> dict:
         url, problem = group_url(address)
+        if not problem and not accept_http and not private_way(url):
+            return {"ask": HTTP_WARNING}               # nothing has been sent yet
         if not problem:
             key, problem = sign_in(url, name.strip(), password, invite.strip(), new)
         return {"error": problem} if problem else {"url": url, "key": key}
@@ -378,23 +489,30 @@ class Helper:
     def reachable(self, url: str) -> bool:
         return reachable(url)
 
-    def share(self, url: str, key: str, code: str = "", name: str = "") -> dict:
+    def use_pc(self, url: str, key: str, use: str, code: str = "", name: str = "") -> dict:
+        """In a group: "off", "own" (only the owner's jobs) or "share"."""
         self._need_shanidar()
         pc = self._pc or PC(self._home / "worker" / "group")
-        if not pc.joined(url) and not code.strip():
+        code = code.strip()
+        if use == "share" and not pc.joined(url) and not code:
             return {"error": "Enter the join code you got from the person who runs the group."}
+        if pc.use == use and (pc.running or pc.starting):
+            return {}
         self._pc = pc
+        pc.stop()                                       # at once: someone else's question must not go on after "own" or "off"
+        if use not in ("own", "share"):
+            pc.use = None
+            return {}
+        if use == "share" and not pc.joined(url):
+            pc.leave(url)
         pc.pause(False)
-        pc.start(url, name.strip()[:64] or platform.node()[:64] or "my-pc", key, code.strip() or None, volunteer=True)
+        pc.start(url, name.strip()[:64] or platform.node()[:64] or "my-pc", key, code or None if use == "share" else None, use)
+        self._check_sandbox()
         return {}
 
     def pause(self, on: bool) -> None:
         if self._pc:
             self._pc.pause(bool(on))
-
-    def stop_sharing(self) -> None:
-        if self._pc and not self._gateway.url:
-            self._pc.stop()
 
     def state(self, url: str = "") -> dict:
         self._need_shanidar()
@@ -403,9 +521,24 @@ class Helper:
                 "pc": self._pc.view() if self._pc else None, "can_chat": self._models.can_chat(),
                 "joined": bool(url) and PC(self._home / "worker" / "group").joined(url)}
 
-    def download(self, name: str) -> dict:
+    def look_up(self, text: str) -> dict:
         self._need_shanidar()
-        return {"error": self._models.download(name)}
+        return self._models.look_up(text)
+
+    def look_up_file(self, path: str) -> dict:
+        """Only the app sends this, with the path its file picker gave. The settings page has no way to name a path."""
+        self._need_shanidar()
+        return self._models.look_up(path, a_file=True)
+
+    def download(self, name: str = "", lookup_id: str = "") -> dict:
+        self._need_shanidar()
+        return {"error": self._models.download(name, lookup_id or None)}
+
+    def share_model(self, name: str, on: bool) -> None:
+        """May a model from outside the catalogue answer other people? Its owner decides here, not the group's page."""
+        from shanidar.runner import store
+        store.set_shared(name, bool(on))
+        self._models.changed()
 
     def stop_download(self) -> None:
         self._models.cancel.set()
