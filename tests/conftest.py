@@ -14,6 +14,9 @@ def _isolated_runner_store(tmp_path_factory, monkeypatch):
     # and they use unmarked accounts freely; tests/test_access.py uses the real rule
     from shanidar import config
     monkeypatch.setattr(config, "VOLUNTEERS_FOR", None)
+    # and add volunteers' PCs without a join code; tests/test_approval.py uses the real rule
+    from shanidar.coordinator import scheduler
+    monkeypatch.setattr(scheduler, "host_agreed", lambda worker: True)
     monkeypatch.setattr(engine, "_ENGINE", None)
     monkeypatch.setattr(os_engine, "_ENGINE", None)
     # the real OS-sandbox self-test changes folder permissions: tests opt in explicitly (tests/test_ossandbox.py)

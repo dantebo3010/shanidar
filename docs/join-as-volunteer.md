@@ -92,7 +92,9 @@ text editor; changes apply within seconds, with no restart needed:
 | `only_my_jobs` | `true` = this PC works for you alone. You can use its models from the group's web page, and nobody else can. |
 | `manage_models_from_group` | `true` = you can look up, download, share and remove this PC's models from the group's web page. See below. |
 
-If you make a typo, that one setting is ignored and `shanidar worker status` tells you which one.
+**If you make a mistake in the file**, your PC doesn't start sharing more than you meant: that setting keeps its last good value. If
+there is none yet, your PC works only for you until the file is fixed. `shanidar worker status` tells you what is wrong. Deleting
+the file means no extra limits.
 
 ### Commands
 
@@ -113,7 +115,8 @@ are there, several GB; keep it if you still want to use them yourself).
 ## Who your PC works for
 
 For now, only members the host of your group has marked as **students or researchers**, and you yourself. The mark is the host's
-word; Shanidar doesn't check it. If you don't want to share at all, set `only_my_jobs` to `true`.
+word; Shanidar doesn't check it. Your join code is also the host's agreement that this PC may work for others. A PC added without one
+works only for you until the host approves it, and `shanidar worker status` says so. If you don't want to share at all, set `only_my_jobs` to `true`.
 
 ## What runs on your PC
 

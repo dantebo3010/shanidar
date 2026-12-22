@@ -134,7 +134,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS ledger_one_unhold_per_job
 ADDED_COLUMNS = {
     "users": {"password_hash": "TEXT",
               "mark": "TEXT"},                     # student | researcher | NULL: set by the host only (access.py)
-    "workers": {"verified_ok": "INTEGER NOT NULL DEFAULT 0", "verified_bad": "INTEGER NOT NULL DEFAULT 0"},
+    "workers": {"verified_ok": "INTEGER NOT NULL DEFAULT 0", "verified_bad": "INTEGER NOT NULL DEFAULT 0",
+                "approved": "INTEGER"},             # the host's own word: 1 yes, 0 no, NULL: not said (scheduler.host_agreed)
     "jobs": {"verifies_job_id": "INTEGER REFERENCES jobs(id)",
              "verification": "TEXT",            # on a volunteer's job: pending | passed | failed
              "name": "TEXT",                    # human label (e.g. a Labs experiment name)

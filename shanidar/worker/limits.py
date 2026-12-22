@@ -1,5 +1,5 @@
 """The PC owner's limits, from <worker home>/limits.json. Re-read every few seconds, so edits apply without
-a restart. Everything is optional; a missing or broken file means "no extra limits" (and says so).
+a restart. Everything is optional; no file means "no extra limits". A mistake in the file never means "share": see load().
 
 {
   "max_cpus": 2,             // CPU cores a job may use (batch jobs needing more are not offered here)
@@ -12,6 +12,7 @@ a restart. Everything is optional; a missing or broken file means "no extra limi
   "manage_models_from_group": false  // true: the group's web page may look up, download, share and remove models on this PC
 }
 """
+import difflib
 import json
 import re
 import time
@@ -20,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 FILE_NAME = "limits.json"
+LAST_GOOD = "limits.last-good.json"
 _HOURS = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
 
 
@@ -77,29 +79,61 @@ def within_hours(hours: str | None, at: datetime | None = None) -> bool:
     return start <= m < end if start < end else (m >= start or m < end)  # window wrapping past midnight
 
 
+def _parse(p: Path) -> tuple[dict, dict[str, str], list[str]]:
+    """(good settings, {setting: what is wrong with it}, other remarks). Raises ValueError or OSError if it can't be read."""
+    data = json.loads(p.read_text(encoding="utf-8-sig"))         # some editors put a mark at the start of the file
+    if not isinstance(data, dict):
+        raise ValueError("it must contain a JSON object: { ... }")
+    known, good, bad, remarks = Limits.__dataclass_fields__, {}, {}, []
+    for k, v in data.items():
+        meant = k if k in known else next(iter(difflib.get_close_matches(k.lower(), known, 1, 0.8)), None)
+        if meant is None:
+            remarks.append(f"unknown setting '{k}' (ignored)")
+        elif meant != k:
+            bad[meant] = f"unknown setting '{k}': did you mean '{meant}'?"        # "only_my_job": true must not mean "share"
+        elif problem := Limits(**{k: v}).problems():
+            bad[k] = problem[0]
+        else:
+            good[k] = v
+    return good, bad, remarks
+
+
 def load(home: Path) -> tuple[Limits, list[str]]:
-    """(limits, problems). Unknown keys and bad values are reported, never fatal."""
+    """(limits, problems). No file: no extra limits. A mistake in the file never means "share": what can't be understood keeps
+    its last good value (the worker saves those in LAST_GOOD), and if there is none, this PC works for its owner alone."""
     p = Path(home) / FILE_NAME
     if not p.exists():
         return Limits(), []
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("the file must contain a JSON object")
+        before = _parse(Path(home) / LAST_GOOD)[0]
+    except (OSError, ValueError):
+        before = None
+    alone = "until it is fixed, this PC works only for you"
+    try:
+        good, bad, remarks = _parse(p)
     except (OSError, ValueError) as e:
-        return Limits(), [f"{p} could not be read ({e}); no extra limits are applied"]
-    known = Limits.__dataclass_fields__
-    probs = [f"unknown setting '{k}' (ignored)" for k in data if k not in known]
-    lim = Limits(**{k: v for k, v in data.items() if k in known})
-    bad = lim.problems()
-    if bad:  # drop only the bad settings, keep the good ones
-        defaults = Limits()
-        for f in known:
-            single = Limits(**{f: getattr(lim, f)})
-            if single.problems():
-                setattr(lim, f, getattr(defaults, f))
-        probs += [b + " (ignored)" for b in bad]
-    return lim, probs
+        if before is not None:
+            return Limits(**before), [f"{p} can't be read ({e}): the last good settings stay in use"]
+        return Limits(only_my_jobs=True), [f"{p} can't be read ({e}): {alone}"]
+    if not bad:
+        return Limits(**good), remarks
+    if before is not None:
+        kept = {k: before[k] for k in bad if k in before}
+        return Limits(**{**kept, **good}), remarks + [f"{why} (the last good value stays in use)" for why in bad.values()]
+    return Limits(**{**good, "only_my_jobs": True}), remarks + [f"{why} ({alone})" for why in bad.values()]
+
+
+def remember(home: Path, lim: Limits) -> None:
+    """Keep settings that were read without any mistake, for when a later edit goes wrong. Also after a restart."""
+    text = json.dumps(asdict(lim), indent=2) + "\n"
+    p = Path(home) / LAST_GOOD
+    try:
+        if not p.exists() or p.read_text(encoding="utf-8") != text:
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(p)
+    except OSError as e:
+        print(f"[limits] could not save the last good settings: {e}")
 
 
 def write_default(home: Path, cpu_cores: int, ram_gb: float) -> Path:
@@ -143,6 +177,8 @@ class LiveLimits:
             if mtime != self._mtime:
                 self._mtime = mtime
                 self.limits, self.problems = load(self.home)
+                if mtime is not None and not self.problems:
+                    remember(self.home, self.limits)
                 for msg in self.problems:
                     print(f"[limits] {msg}")
         return self.limits

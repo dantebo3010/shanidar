@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from shanidar import config
 from shanidar.coordinator import scheduler
-from shanidar.coordinator.db import log_event, row
+from shanidar.coordinator.db import log_event, now, row, tx
 
 MARKS = ("student", "researcher")
 REFUSAL = ("For now, other volunteers' computers only work for students and researchers, and your account isn't marked as one; your "
@@ -30,6 +30,21 @@ def set_mark(conn, user_id: int, mark: str | None, by: str) -> None:
         return
     conn.execute("UPDATE users SET mark = ? WHERE id = ?", (mark, user_id))
     log_event(conn, "mark_set", None, None, f"account {user_id} ({u['name']}): {u['mark'] or 'none'} -> {mark or 'none'}, by {by}")
+
+
+def set_approved(conn, worker: dict, yes: bool, by: str) -> None:
+    """The host lets a PC work for other people, or takes that back. Other people's jobs that run on it now go back to the queue."""
+    from shanidar.coordinator import leases          # leases uses this module
+    with tx(conn):
+        if scheduler.host_agreed(worker) != yes:
+            conn.execute("UPDATE workers SET approved = ? WHERE id = ?", (int(yes), worker["id"]))
+            log_event(conn, "pc_approval", None, worker["id"], f"PC {worker['id']} ({worker['name']}): "
+                      f"{'approved' if yes else 'no longer approved'}, by {by}")
+        held = [] if yes else [row(r) for r in conn.execute(
+            "SELECT j.* FROM jobs j JOIN leases l ON l.job_id = j.id WHERE l.worker_id = ? AND l.status = 'active'", (worker["id"],))]
+    for j in held:
+        if not scheduler.owners_job(j, worker):
+            leases.release(conn, worker, j["id"], "the host no longer approves this PC", now())
 
 
 def refuse_if_only_volunteers(conn, user: dict, job: dict) -> None:

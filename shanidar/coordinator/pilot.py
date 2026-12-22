@@ -17,8 +17,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from shanidar import config
-from shanidar.coordinator import access, auth, onboarding
-from shanidar.coordinator.db import log_event, now, tx
+from shanidar.coordinator import access, auth, onboarding, scheduler
+from shanidar.coordinator.db import log_event, now, row, tx
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pilot_invites (
@@ -78,6 +78,10 @@ def _ready(state) -> None:
 def record_online(conn, worker_id: int, t: float) -> None:
     """Called on each heartbeat: marks this clock hour as one the PC was online in (idempotent, tiny)."""
     conn.execute("INSERT OR IGNORE INTO worker_hours(worker_id, hour) VALUES (?, ?)", (worker_id, int(t // 3600)))
+
+
+class Approve(BaseModel):
+    approved: bool
 
 
 class SetMark(BaseModel):
@@ -172,13 +176,14 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
     if pilot:
         wcond += f" AND (join_code_id IN (SELECT id FROM join_codes WHERE pilot = ?) OR owner_user_id IN ({users_sql}))"
         wargs = [pilot, *uargs]
-    vol = f"SELECT id, caps, state, created_at FROM workers WHERE {wcond}"
+    vol = f"SELECT * FROM workers WHERE {wcond}"
     pcs = [dict(r) for r in conn.execute(vol, wargs)]
     ids = [p["id"] for p in pcs]
     marks = ",".join("?" * len(ids)) or "NULL"
     online_hours = one(f"SELECT COUNT(*) FROM worker_hours WHERE worker_id IN ({marks}) AND hour >= ? AND hour < ?",
                        *ids, int(since // 3600), int(until // 3600) + 1)
-    with_sandbox = sum(1 for p in pcs if has_ai_sandbox(c := json.loads(p["caps"] or "{}")) and not c.get("only_my_jobs"))
+    with_sandbox = sum(1 for p in pcs if has_ai_sandbox(c := json.loads(p["caps"] or "{}")) and not c.get("only_my_jobs") and scheduler.host_agreed(p))
+    waiting = sum(1 for p in pcs if not scheduler.host_agreed(p))
     only_owner = sum(1 for p in pcs if json.loads(p["caps"] or "{}").get("only_my_jobs"))
 
     moved_sql = f"SELECT DISTINCT job_id FROM events WHERE kind = ? AND job_id IN (SELECT id {jobs_in})"
@@ -204,7 +209,7 @@ def stats(conn, since: float, until: float, pilot: str | None = None, include_ad
                "where_percent": {"local": pct(local), "community": pct(community), "provider": pct(provider)}},
         "volunteers": {"pcs": len(pcs), "pcs_joined": sum(1 for p in pcs if since <= p["created_at"] < until),
                        "pcs_online_now": sum(1 for p in pcs if p["state"] in ("online", "low_memory", "in_use")),
-                       "pcs_with_ai_sandbox": with_sandbox, "pcs_only_for_their_owner": only_owner, "online_hours": online_hours},
+                       "pcs_with_ai_sandbox": with_sandbox, "pcs_only_for_their_owner": only_owner, "pcs_waiting_for_approval": waiting, "online_hours": online_hours},
         "reliability": {"jobs": one(f"SELECT COUNT(*) {jobs_in}", *uargs, *win),
                         "jobs_moved_after_pc_failure": len(moved), "of_which_succeeded": done(moved),
                         "jobs_handed_back_by_owner": len(handed), "of_which_succeeded_elsewhere": done(handed)},
@@ -260,9 +265,32 @@ def register(app: FastAPI) -> None:
             access.set_mark(conn, user_id, body.mark, user["name"])
         return dict(conn.execute("SELECT id, name, mark FROM users WHERE id = ?", (user_id,)).fetchone())
 
+    @app.get("/admin/pcs")
+    def pcs(user=Depends(admin), conn=Depends(db)):
+        """Every PC in the group, whose it is, and how the host agreed that it works for others (null: not yet)."""
+        out = []
+        for r in conn.execute("SELECT w.*, u.name AS owner FROM workers w JOIN users u ON u.id = w.owner_user_id "
+                              "WHERE w.state != 'left' ORDER BY w.id"):
+            w = row(r)
+            how = ("your own trusted PC" if w["trusted"] else "approved by the host" if w["approved"] else
+                   "joined with a join code" if w["approved"] is None and w["join_code_id"] else None)
+            out.append({"id": w["id"], "name": w["name"], "owner": w["owner"], "state": w["state"], "approved": how is not None, "how": how,
+                        "only_my_jobs": bool((w["caps"] or {}).get("only_my_jobs"))})
+        return out
+
+    @app.post("/admin/pcs/{worker_id}/approve")
+    def approve(worker_id: int, body: Approve, user=Depends(admin), conn=Depends(db)):
+        w = row(conn.execute("SELECT * FROM workers WHERE id = ? AND state != 'left'", (worker_id,)).fetchone())
+        if w is None:
+            raise HTTPException(404, "no such PC")
+        if w["trusted"]:
+            raise HTTPException(409, "that is one of the host's own trusted PCs. To keep it for yourself, set only_my_jobs in its limits.json")
+        access.set_approved(conn, w, body.approved, user["name"])
+        return {"id": worker_id, "name": w["name"], "approved": body.approved}
+
     @app.get("/admin/marks/history")
     def mark_history(user=Depends(admin), conn=Depends(db), limit: int = 100):
-        return [dict(r) for r in conn.execute("SELECT at, kind, detail FROM events WHERE kind IN ('mark_set', 'invites_created') "
+        return [dict(r) for r in conn.execute("SELECT at, kind, detail FROM events WHERE kind IN ('mark_set', 'invites_created', 'pc_approval') "
                                               "ORDER BY id DESC LIMIT ?", (min(max(limit, 1), 1000),))]
 
     @app.get("/admin/stats")

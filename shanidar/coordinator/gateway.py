@@ -115,7 +115,7 @@ def community_has_model(conn, model: str, job_type: str = "chat", user_id: int |
     """ignore_rule: would it be there if this account could use volunteers' computers? Only to explain a refusal."""
     cond, args = serving(user_id, private)
     may = ignore_rule or access.may_use_volunteers(conn, user_id)
-    for r in conn.execute(f"SELECT caps, trusted, owner_user_id FROM workers WHERE {cond}", args):
+    for r in conn.execute(f"SELECT * FROM workers WHERE {cond}", args):
         caps = json.loads(r["caps"])
         own = user_id is not None and r["owner_user_id"] == user_id
         # the same rule the scheduler applies, so a request is never queued for a PC that may not take it
@@ -388,7 +388,7 @@ def register(app: FastAPI) -> None:
         conn, out = request.app.state.db.conn, []
         cond, args = serving(user["id"])
         may = access.may_use_volunteers(conn, user["id"])
-        for r in conn.execute(f"SELECT owner_user_id, trusted, caps FROM workers WHERE {cond}", args):
+        for r in conn.execute(f"SELECT * FROM workers WHERE {cond}", args):
             caps, own = json.loads(r["caps"]), r["owner_user_id"] == user["id"]
             if not scheduler.open_to(dict(r), caps, user["id"], may)[0]:
                 continue
@@ -663,7 +663,7 @@ def register(app: FastAPI) -> None:
             # only machines whose copy of this model reports Ollama's "vision" capability may take the job
             cond, args = serving(user["id"], private)
             may = access.may_use_volunteers(conn, user["id"])
-            q = f"SELECT caps, trusted, owner_user_id FROM workers WHERE {cond}" + (" AND owner_user_id = ?" if r.kind == providers.LOCAL else "")
+            q = f"SELECT * FROM workers WHERE {cond}" + (" AND owner_user_id = ?" if r.kind == providers.LOCAL else "")
             args = args + ((user["id"],) if r.kind == providers.LOCAL else ())
             caps_list = [json.loads(w["caps"]) for w in conn.execute(q, args)
                          if scheduler.open_to(dict(w), json.loads(w["caps"]), user["id"], may)[0]]

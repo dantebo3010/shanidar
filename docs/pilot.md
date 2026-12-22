@@ -111,6 +111,23 @@ shanidar admin marks                                                   # who set
 **"Only my jobs."** A member can use their own PC in the group without sharing it: `"only_my_jobs": true` in the PC's
 `limits.json`. Then it works for nobody else, on a trusted PC too, and the Computers page and the numbers don't count it as shared.
 
+## Which PCs may work for others
+
+Whoever owns a PC can read what it is asked. So a PC only works for other members once **you agreed to it**:
+
+- **It joined with your join code.** That is your agreement.
+- **It was added with only an account** (for example from the desktop app or an older installation): it works for its owner alone, and
+  is shown as waiting, until you approve it.
+
+```
+shanidar admin pcs               # every PC, whose it is, and whether you agreed
+shanidar admin approve 7         # let PC 7 work for other members
+shanidar admin approve 7 --revoke    # take it back, also for a PC that joined with a code; others' jobs on it move elsewhere at once
+shanidar admin marks             # the record: marks, invites and approvals
+```
+
+Your own trusted PCs don't need this.
+
 ## Codes and accounts
 
 - **People** sign up with their link or code (or `POST /auth/signup` with `"invite"`). Their account is tagged with

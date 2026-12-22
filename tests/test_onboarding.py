@@ -198,7 +198,7 @@ def test_hours_window_including_past_midnight():
     assert limits.parse_hours("25:00-07:00") is None and limits.parse_hours("7:5-8:00") is None
 
 
-def test_limits_file_bad_values_are_reported_and_ignored(tmp_path):
+def test_limits_file_bad_values_are_reported(tmp_path):
     assert limits.load(tmp_path) == (limits.Limits(), [])
     (tmp_path / "limits.json").write_text(json.dumps(
         {"max_cpus": 2, "max_ram_gb": -1, "use_gpu": "no", "hours": "22:00-07:00", "colour": "red"}))
@@ -207,7 +207,7 @@ def test_limits_file_bad_values_are_reported_and_ignored(tmp_path):
     assert any("colour" in p for p in probs) and any("max_ram_gb" in p for p in probs) and any("use_gpu" in p for p in probs)
     (tmp_path / "limits.json").write_text("{not json")
     lim, probs = limits.load(tmp_path)
-    assert lim == limits.Limits() and "could not be read" in probs[0]
+    assert lim == limits.Limits(only_my_jobs=True) and "can't be read" in probs[0]          # more in tests/test_limits.py
 
 
 def test_limits_cap_what_the_pc_offers():

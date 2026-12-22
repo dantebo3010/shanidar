@@ -124,7 +124,12 @@ class JobContext:
         return r.content if r.status_code == 200 else None
 
 
+WAITING = ("waiting for the host's approval: until then this PC works only for you. Ask the person who runs the group, or leave and "
+           "join again with a join code")
+
+
 class Worker:
+    approved: bool | None = None     # does the group's host agree that this PC works for others? None: not told yet
     auto_reason: str | None = None   # why only the owner's own jobs run right now (they are using the PC), or None
 
     def __init__(self, url: str, home: Path, name: str | None, api_key: str | None,
@@ -284,11 +289,23 @@ class Worker:
             with self._caps_lock:
                 if self.latest_caps is body["caps"]:
                     self.caps_unsent = False
+        self.note_approval(r.json().get("approved"))
         job = self.current_job
         if job is not None and job not in r.json()["jobs"]:
             print(f"[heartbeat] lease on job {job} lost (reassigned) — stopping it")
             self.lost_jobs.add(job)
         return True
+
+    def note_approval(self, approved: bool | None) -> None:
+        """Keep what the coordinator says about this PC for `worker status`, which is a program of its own."""
+        if approved is None or approved == self.approved:       # None: an older coordinator
+            return
+        self.approved = approved
+        print("[group] " + ("the host approved this PC: it works for other members too" if approved else WAITING))
+        try:
+            (self.home / "approval.json").write_text(json.dumps({"approved": approved}), encoding="utf-8")
+        except OSError:
+            pass
 
     def heartbeat_loop(self) -> None:
         """Renews job leases on a fixed beat (a slow request doesn't push the next one later); retries

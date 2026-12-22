@@ -285,7 +285,10 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
     ads.add_parser("users", help="every account, and whether it is marked as student or researcher")
     mk = ads.add_parser("mark", help="say that an account belongs to a student or researcher (or take it back)")
     mk.add_argument("name"); mk.add_argument("mark", choices=["student", "researcher", "none"])
-    ads.add_parser("marks", help="who set which mark, and when")
+    ads.add_parser("marks", help="who set which mark or approved which PC, and when")
+    ads.add_parser("pcs", help="every PC in the group, whose it is, and whether you agreed that it works for others")
+    ap = ads.add_parser("approve", help="let a PC that was added without a join code work for other members")
+    ap.add_argument("id", type=int); ap.add_argument("--revoke", action="store_true", help="take it back: only its owner can use it")
     jc = ads.add_parser("join-code", help="a code for volunteer PCs to join (optionally counted in a pilot)")
     jc.add_argument("--uses", type=int, default=1); jc.add_argument("--pilot"); jc.add_argument("--note")
     jc.add_argument("--hours", type=float, default=72)
@@ -500,6 +503,14 @@ def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> N
             u = call("POST", f"/admin/users/{who[0]['id']}/mark", json={"mark": None if a.mark == "none" else a.mark})
             print(f"{u['name']}: {u['mark'] or 'no mark'}. " + ("They may now use other volunteers' computers." if u["mark"] else
                   "They can use their own PC, their own keys and your trusted computers."))
+        elif a.admcmd == "pcs":
+            for w in call("GET", "/admin/pcs"):
+                print(f"{w['id']:>4}  {w['name']:<24} {w['owner']:<20} {w['state']:<10} "
+                      + (w["how"] or f"WAITING for you: shanidar admin approve {w['id']}") + ("  (only its owner's jobs)" if w["only_my_jobs"] else ""))
+        elif a.admcmd == "approve":
+            w = call("POST", f"/admin/pcs/{a.id}/approve", json={"approved": not a.revoke})
+            print(f"{w['name']}: " + ("may now work for other members. Its owner could read what it is asked." if w["approved"]
+                                      else "works only for its owner now."))
         elif a.admcmd == "marks":
             from datetime import datetime
             for e in call("GET", "/admin/marks/history"):

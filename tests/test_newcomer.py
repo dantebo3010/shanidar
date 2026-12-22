@@ -154,7 +154,7 @@ def test_share_while_in_use_is_the_owners_choice(tmp_path, monkeypatch):
         w.watch_owner()
         assert w.auto_reason == expected
     (tmp_path / "limits.json").write_text('{"share_while_in_use": "yes"}')
-    assert limits.load(tmp_path)[1] == ["share_while_in_use must be true or false (ignored)"]
+    assert limits.load(tmp_path)[1] == ["share_while_in_use must be true or false (the last good value stays in use)"]
 
 
 # ---- limits.json also binds the AI engine -------------------------------------------------------------------------------

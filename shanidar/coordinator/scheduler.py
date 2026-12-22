@@ -47,6 +47,16 @@ def can_answer(job_type: str, model: str, caps: dict, trusted: bool, own_pc: boo
     return caps.get("isolation") == "vm" and model_key(model) in {model_key(m) for m in sb.get("models") or []}
 
 
+def host_agreed(worker: dict) -> bool:
+    """Did the host agree that this PC works for other people? Its owner could read what it is asked. Yes for trusted PCs, for
+    those that joined with a join code, and for those the host approved. What the host said last wins over a join code."""
+    if worker.get("trusted"):
+        return True
+    if worker.get("approved") is not None:
+        return bool(worker["approved"])
+    return worker.get("join_code_id") is not None
+
+
 def open_to(worker: dict, caps: dict, user_id: int | None, may_use_volunteers: bool) -> tuple[bool, str]:
     """Whose work may this PC do at all? Its owner's always. "Only my jobs" shuts everyone else out, on trusted PCs too. A
     volunteer's PC works only for accounts that may use volunteers' computers (access.py); trusted ones for everyone."""
@@ -54,6 +64,8 @@ def open_to(worker: dict, caps: dict, user_id: int | None, may_use_volunteers: b
         return True, "ok"
     if (caps or {}).get("only_my_jobs"):
         return False, "its owner keeps this PC for their own jobs"
+    if not host_agreed(worker):
+        return False, "it is waiting for the host's approval, and works only for its owner until then"
     if not worker.get("trusted") and config.VOLUNTEERS_FOR is not None and not may_use_volunteers:
         return False, "volunteers' computers only work for accounts marked as student or researcher"
     return True, "ok"
